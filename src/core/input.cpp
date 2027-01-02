@@ -24,6 +24,7 @@
 #include "widgetbox/detail/native_dialog.hpp"
 #include "widgetbox/dialog.hpp"
 #include "widgetbox/drag_drop.hpp"
+#include "widgetbox/item_view.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/scroll_area.hpp"
@@ -1588,9 +1589,9 @@ void Window::routePointer(const PointerEvent& in) {
         // Gestures (rule 3): a Down the pending recognisers cannot reach resolves them (a tap
         // waiting for its double tap fires) before this Down is dispatched.
         if (e.button == 0 && gestureArena_ && !gestureMuted_ && gestureArena_->pending())
-            gestureArena_->beforeDown(e, enabledOrNull(hitTest(e.pos, e.type)));
+            gestureArena_->beforeDown(e, ItemView::pressTarget(hitTest(e.pos, e.type)));
         Widget* const hit = hitTest(e.pos, e.type);
-        Widget* target = enabledOrNull(hit);
+        Widget* target = ItemView::pressTarget(hit);  // a disabled row leaves it to its view
         if ((target || !touch) && mayHover(key)) hoverHit(hit, key);
         if (!target) {
             // On a disabled widget nothing is pressed and, but for the mouse, the rest of the press is
@@ -1606,7 +1607,9 @@ void Window::routePointer(const PointerEvent& in) {
         if (!touch) applyCursor();  // the capturer owns the cursor
         // A press on the modal itself (a Dialog's scrim or card) keeps a focus already inside it.
         const bool keepFocus = target == modal() && focused_ && themeChainReaches(*focused_, *target);
-        if (target->isFocusable() && target->focusOnPress() && !keepFocus) {
+        // A finger on a disabled row may pan: the view takes the focus at the tap's end, as for any row.
+        const bool later = touch && target != hit;
+        if (target->isFocusable() && target->focusOnPress() && !keepFocus && !later) {
             const bool wasActive = textInputActive_;
             target->focus();
             // Focus handlers are user code: they may have hidden, disabled or removed the target.

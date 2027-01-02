@@ -1419,3 +1419,89 @@ TEST_CASE("random changes under a drag at rest never part the line from the drop
         }
     }
 }
+
+// ---- Disabled rows ----
+
+TEST_CASE("a disabled row is not dragged, alone or with the selection") {
+    ListFixture f;
+    Keys started;
+    f.list.onDragStarting([&](const std::vector<ItemKey>& keys, wb::DragData&, wb::DragOptions&) { started = keys; });
+    f.model->setEnabled(3, false);
+    f.ctx.update(0);
+    f.startOn(3);
+    CHECK_FALSE(f.ctx.dragActive());
+    f.ptr(A::Up, f.at(3));
+    f.list.setSelection(range(2, 4));  // app code may select it
+    f.startOn(3);
+    CHECK_FALSE(f.ctx.dragActive());
+    f.ptr(A::Up, f.at(3));
+    f.startOn(4);
+    REQUIRE(f.ctx.dragActive());
+    CHECK(started == Keys{2, 4});
+    f.key(wb::Key::Escape);
+}
+
+TEST_CASE("a row disabled between the press and the drag is not dragged") {
+    ListFixture f;
+    f.ptr(A::Down, f.at(3));
+    f.model->setEnabled(3, false);
+    f.ptr(A::Move, f.at(3) + wb::Vec2{0, 8});
+    CHECK_FALSE(f.ctx.dragActive());
+    f.ptr(A::Up, f.at(3));
+}
+
+TEST_CASE("a drag ends when a row it carries is disabled, and not for another row") {
+    ListFixture f;
+    f.list.setSelection(range(2, 4));
+    f.startOn(3);
+    REQUIRE(f.ctx.dragActive());
+    f.model->setEnabled(7, false);
+    f.ctx.update(0);
+    CHECK(f.ctx.dragActive());
+    f.model->setEnabled(2, false);
+    f.ctx.update(0);
+    CHECK_FALSE(f.ctx.dragActive());
+    f.ptr(A::Up, f.at(3));
+}
+
+TEST_CASE("nothing is dropped onto a disabled row, but between rows") {
+    ListFixture f;
+    f.list.setDropOnItems(true);
+    int dropped = 0;
+    f.list.onDropped([&](const wb::DragEvent&, const DropPosition&, DropAction) { ++dropped; });
+    f.model->setEnabled(6, false);
+    f.ctx.update(0);
+    f.startOn(1);
+    REQUIRE(f.ctx.dragActive());
+    f.ptr(A::Move, f.at(5));
+    CHECK(same(f.list.dropIndicator(), Kind::OnItem, wb::kRootItem, 5, 5));
+    f.ptr(A::Move, f.at(6));
+    CHECK_FALSE(f.list.dropIndicator());
+    f.ptr(A::Move, f.at(6, 0.1f));
+    CHECK(same(f.list.dropIndicator(), Kind::Between, wb::kRootItem, 6));
+    f.ptr(A::Move, f.at(6));
+    f.ptr(A::Up, f.at(6));
+    CHECK(dropped == 0);
+    // Disabled while the pointer rests on it.
+    f.startOn(1);
+    f.ptr(A::Move, f.at(5));
+    f.model->setEnabled(5, false);
+    f.ptr(A::Up, f.at(5));
+    CHECK(dropped == 0);
+}
+
+TEST_CASE("a tree refuses a drop onto a disabled item and drags none") {
+    TreeFixture f;
+    f.store->setEnabled(f.b, false);
+    f.ctx.update(0);
+    f.startOn(3);
+    CHECK_FALSE(f.ctx.dragActive());
+    f.ptr(A::Up, f.at(3));
+    f.startOn(4);
+    REQUIRE(f.ctx.dragActive());
+    f.ptr(A::Move, f.at(3, 0.5f));
+    CHECK_FALSE(f.tree.dropIndicator());
+    f.ptr(A::Move, f.at(3, 0.1f));
+    CHECK(same(f.tree.dropIndicator(), Kind::Between, wb::kRootItem, 1));
+    f.key(wb::Key::Escape);
+}

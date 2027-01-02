@@ -303,6 +303,7 @@ bool ItemView::editCurrent() {
 }
 
 void ItemView::rowDoubleClicked(std::size_t index, Vec2 point) {
+    if (!usable(index)) return;  // disabled by a handler of the press
     if (editable_ && editOnDoubleClick_) {
         if (const std::optional<std::size_t> column = editColumn(index, point)) {
             Window* const win = window();
@@ -332,7 +333,14 @@ bool ItemView::tryCommit(bool refocus) {
         return false;
     }
     edit->retry = false;
-    if (edit->gone || !edit->field || edit->field->text() == edit->shown) {
+    bool drop = edit->gone || !edit->field || edit->field->text() == edit->shown;
+    if (!drop) {
+        // A row disabled since the last update takes no text any more.
+        drop = !keyEnabled(edit->key);  // user code
+        if (edit_ != edit) return true;
+        drop = drop || edit->gone || !edit->field;
+    }
+    if (drop) {
         endEdit(false, refocus);
         return true;
     }

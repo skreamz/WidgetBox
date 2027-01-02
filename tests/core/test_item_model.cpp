@@ -670,3 +670,72 @@ TEST_CASE("moveItems keeps the moves made when a handler throws") {
     CHECK_THROWS_AS(f.t.moveItems(Keys{f.c, f.d}, f.b, 0), std::runtime_error);
     CHECK(shape(f.t) == "a(x(uv)yz)b(dp)c");
 }
+
+// ---- Disabled rows ----
+
+TEST_CASE("a StringListModel's disabled rows keep with their text") {
+    wb::StringListModel m({"a", "b", "c", "d", "e"});
+    const auto off = [&] {
+        std::string s;
+        for (std::size_t i = 0; i < m.rowCount(); ++i)
+            if (!m.enabled(i)) s += m.at(i);
+        return s;
+    };
+    ListLog log(m);
+    CHECK(off().empty());
+    CHECK(m.enabled(99));
+    CHECK(&m.setEnabled(1, false) == &m);
+    m.setEnabled(3, false);
+    CHECK(log.log == Log{{"chg", 0, 1, 1}, {"chg", 0, 3, 1}});
+    m.setEnabled(3, false);  // no change, no signal
+    m.setEnabled(0, true);
+    CHECK(log.log.size() == 2);
+    CHECK(off() == "bd");
+    m.insert(1, "x");
+    CHECK(off() == "bd");
+    m.insert(99, "y");
+    CHECK(off() == "bd");
+    m.move(2, 2, 0);  // "bc" to the front
+    CHECK(joined(m) == "bcaxdey");
+    CHECK(off() == "bd");
+    m.move(0, 1, 5);
+    CHECK(off() == "db");
+    m.moveRows(Keys{1, 4}, 0);
+    CHECK(off() == "db");
+    m.set(m.rowCount() - 1, "z");
+    CHECK(off() == "db");
+    m.remove(0, 1);
+    CHECK(off() == "db");
+    for (std::size_t i = 0; i < m.rowCount(); ++i)
+        if (m.at(i) == "b") {
+            m.remove(i, 1);
+            break;
+        }
+    CHECK(off() == "d");
+    for (std::size_t i = 0; i < m.rowCount(); ++i)
+        if (m.at(i) == "d") m.setEnabled(i, true);
+    CHECK(off().empty());
+    m.setEnabled(0, false);
+    m.setRows({"p", "q"});
+    CHECK(off().empty());
+    CHECK_THROWS_AS(m.setEnabled(2, false), std::out_of_range);
+}
+
+TEST_CASE("a TreeStore's disabled items keep their state through a move, and children have their own") {
+    wb::TreeStore t;
+    const ItemKey a = t.add(kRootItem, "a"), a1 = t.add(a, "a1"), b = t.add(kRootItem, "b");
+    TreeLog log(t);
+    t.setEnabled(a, false);
+    CHECK(log.log == Log{{"chg", a, 0, 0}});
+    t.setEnabled(a, false);
+    t.setEnabled(b, true);
+    t.setEnabled(12345, false);
+    CHECK(log.log.size() == 1);
+    CHECK_FALSE(t.enabled(a));
+    CHECK(t.enabled(a1));
+    CHECK(t.enabled(12345));
+    REQUIRE(t.move(a, b, 0));
+    CHECK_FALSE(t.enabled(a));
+    t.setEnabled(a, true);
+    CHECK(t.enabled(a));
+}

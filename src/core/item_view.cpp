@@ -522,6 +522,101 @@ bool ItemView::focusWithin(const ViewItem& item) const {
     return false;
 }
 
+bool ItemView::itemEnabled(std::size_t index) const {
+    if (index >= count_) return false;
+    if (behindModel()) {  // the model may have another row there
+        const ViewItem* item = boundAt(index);
+        return !item || !item->off_;
+    }
+    return keyEnabled(keyAt(index));
+}
+
+bool ItemView::shownEnabled(std::size_t index) const {
+    const ViewItem* item = boundAt(index);
+    return item && !item->askEnabled_ ? !item->off_ : itemEnabled(index);
+}
+
+bool ItemView::usable(std::size_t index) const {
+    const Window* const win = window();
+    const std::uint64_t gen = gen_;
+    return itemEnabled(index) && gen == gen_ && !gone(win);
+}
+
+std::optional<std::size_t> ItemView::nearestEnabled(std::size_t from, bool forward, std::size_t stride) const {
+    const Window* const win = window();
+    const std::uint64_t gen = gen_;
+    const auto search = [&](bool down, std::size_t step) -> std::optional<std::size_t> {
+        for (std::size_t i = from; i < count_ && gen == gen_; i = down ? i + step : i - step) {
+            if (itemEnabled(i)) return gen == gen_ && !gone(win) ? std::optional<std::size_t>{i} : std::nullopt;
+            if (!down && i < step) break;
+        }
+        return std::nullopt;
+    };
+    for (const bool down : {forward, !forward}) {
+        if (stride > 1)
+            if (const std::optional<std::size_t> i = search(down, stride)) return i;
+        if (const std::optional<std::size_t> i = search(down, 1)) return i;
+    }
+    return std::nullopt;
+}
+
+Widget* ItemView::pressTarget(Widget* hit) {
+    if (!hit || hit->enabled()) return hit;
+    for (Widget* w = hit; w; w = w->parent()) {
+        const auto* item = dynamic_cast<const ViewItem*>(w);
+        if (item && item->off_ && item->view_ && item->view_->enabled()) return item->view_;
+    }
+    return nullptr;
+}
+
+void ItemView::setRowOff(ViewItem& item, bool off) {
+    // Only when the model's answer changes: an app may have disabled the item itself.
+    if (item.off_ == off) return;
+    item.off_ = off;
+    item.setEnabled(!off);
+}
+
+bool ItemView::askPinnedRows() {
+    const std::uint64_t gen = gen_;
+    for (std::size_t i = 0; i < pool_.size(); ++i) {
+        ViewItem& item = *pool_[i];
+        if (!item.askEnabled_ || item.index_ >= count_ || !pinned(item)) continue;
+        const bool off = !keyEnabled(item.key_);  // user code
+        if (interrupted(gen)) return false;
+        item.askEnabled_ = false;
+        if (off == item.off_) continue;
+        if (off && focusWithin(item)) {
+            focus();  // the keyboard stays in the view (user code)
+            if (interrupted(gen)) {
+                item.askEnabled_ = true;
+                return false;
+            }
+        }
+        setRowOff(item, off);  // user code
+        if (interrupted(gen)) return false;
+    }
+    return true;
+}
+
+void ItemView::letGoOfDisabled() {
+    if (!askHeld_ || behindModel() || (edit_ && edit_->committing)) return;
+    askHeld_ = false;
+    const std::uint64_t gen = gen_;
+    if (editing() && !keyEnabled(edit_->key)) cancelEditor();  // user code
+    if (interrupted(gen)) {
+        askHeld_ = true;  // the drag is still to be looked at
+        return;
+    }
+    for (const ItemKey k : draggedKeys()) {
+        const std::optional<std::size_t> i = indexOfKey(k);
+        const bool off = i && *i < count_ && !keyEnabled(k);  // user code
+        if (interrupted(gen)) return;
+        if (!off) continue;
+        if (Context* c = context(); c && activeDraggedItems()) c->cancelDrag();  // user code
+        return;
+    }
+}
+
 bool ItemView::pinned(const ViewItem& item) const { return focusWithin(item) || item.captureWithin(); }
 
 Size ItemView::contentExtent(Size viewport) const {
@@ -731,6 +826,8 @@ void ItemView::placeContent(Rect contentBox) {
 void ItemView::afterLayout() {
     catchUp();  // user code
     if (interrupted(gen_)) return;
+    letGoOfDisabled();  // user code
+    if (interrupted(gen_)) return;
     flushEdit();  // user code
     if (interrupted(gen_)) return;
     askHeights();  // user code
@@ -780,7 +877,7 @@ void ItemView::bindOne(ViewItem& item, std::size_t index) {
         item.depth_ = d;
         item.invalidateLayout();  // the content moves with the leading inset
     }
-    item.stale_ = false;
+    item.stale_ = item.askEnabled_ = false;
     syncRow(item);  // the looks before the delegate's bind, which may read them
     if (!item.visible()) item.setVisible(true, Transition::Immediate);  // a recycled row: no appear
     const std::uint64_t gen = gen_;
@@ -798,7 +895,16 @@ void ItemView::bindOne(ViewItem& item, std::size_t index) {
         DirectionReset(const DirectionReset&) = delete;
         DirectionReset& operator=(const DirectionReset&) = delete;
     } const directionReset(item);
+    // The model changed while it was read (a lazy model appending rows): the delegate has not run,
+    // so the item binds again in the next pass.
+    const auto stopped = [&] {
+        if (!interrupted(gen)) return false;
+        if (item.index_ != npos) item.stale_ = item.askEnabled_ = true;
+        return true;
+    };
     try {
+        setRowOff(item, !keyEnabled(item.key_));  // user code
+        if (stopped()) return;
         bindItem(item, index);  // user code
     } catch (...) {
         // Nothing instead of what the item showed for another row. The row is read again when it
@@ -809,15 +915,10 @@ void ItemView::bindOne(ViewItem& item, std::size_t index) {
             c.text.clear();
             c.icon.reset();
         }
-        if (interrupted(gen) && item.index_ != npos) item.stale_ = true;
+        if (interrupted(gen) && item.index_ != npos) item.stale_ = item.askEnabled_ = true;
         throw;
     }
-    if (interrupted(gen)) {
-        // The model changed while it was read (a lazy model appending rows): the delegate has
-        // not run, so the item binds again in the next pass.
-        if (item.index_ != npos) item.stale_ = true;
-        return;
-    }
+    if (stopped()) return;
     if (delegate_.bind && item.content_) delegate_.bind(item, *item.content_);
 }
 
@@ -863,6 +964,10 @@ void ItemView::bindRows() {
     } reset{binding_};
     binding_ = true;
     rowsReset_ = false;
+    if (!askPinnedRows()) {  // user code
+        if (!removalPendingFor(*this) && window()) requestAfterLayout();
+        return;
+    }
 
     const std::uint64_t gen = gen_;
     const std::size_t hi = std::min(range_.second, count_);
@@ -1132,10 +1237,14 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
 }
 
 void ItemView::itemsChanged(std::size_t first, std::size_t n) {
+    if (edit_ || activeDraggedItems()) {
+        askHeld_ = true;
+        requestAfterLayout();
+    }
     bool any = false;
     for (ViewItem* it : pool_) {
         if (it->index_ == npos || it->index_ < first || it->index_ - first >= n) continue;
-        it->stale_ = true;
+        it->stale_ = it->askEnabled_ = true;
         any = true;
     }
     if (!any) return;
@@ -1154,7 +1263,7 @@ void ItemView::itemsReset(std::size_t newCount) {
         }
         it->key_ = keyAt(it->index_);
         it->keyDropped_ = false;
-        it->stale_ = true;
+        it->stale_ = it->askEnabled_ = true;
     }
     rowsReset_ = true;
     // Every row may be another: no selection, no current row.
@@ -1318,7 +1427,7 @@ void ItemView::itemsReordered(std::size_t newCount) {
         } else {
             it->key_ = keyAt(it->index_);
             it->keyDropped_ = false;
-            it->stale_ = true;
+            it->stale_ = it->askEnabled_ = true;
         }
     }
     // The index of a recorded key, when it still has a row.
@@ -1362,6 +1471,7 @@ void ItemView::itemsReordered(std::size_t newCount) {
     }
     recordRevealKey();
     followCheck_ = true;
+    askHeld_ = askHeld_ || edit_ || activeDraggedItems();  // a sorted table sorts for a changed row
     ++partsChange_;
     ++gen_;
     invalidateLayout();
@@ -1547,6 +1657,48 @@ bool ItemView::selectOnly(std::size_t index) {
 
 bool ItemView::selectRows(std::size_t a, std::size_t b, bool add) {
     if (a > b) std::swap(a, b);
+    // The first disabled row: mostly there is none.
+    const std::uint64_t gen = gen_;
+    // Contiguous keys are counted from the first, not read for each row.
+    const bool run = contiguousKeys();
+    const ItemKey from = run ? keyAt(a) : ItemKey{0};
+    const auto on = [&](std::size_t i) {  // user code
+        return run && !behindModel() ? i < count_ && keyEnabled(from + (i - a)) : itemEnabled(i);
+    };
+    std::size_t off = a;
+    while (off <= b && on(off)) ++off;
+    if (gen != gen_) return false;  // it changed the rows
+    if (off <= b) {
+        ItemSelection next;
+        if (run) {
+            if (off > a) next.add(keyAt(a), keyAt(off - 1));
+            for (std::size_t i = off + 1; i <= b; ++i) {
+                if (!on(i)) continue;
+                std::size_t end = i;
+                while (end < b && on(end + 1)) ++end;
+                if (gen != gen_) return false;
+                next.add(keyAt(i), keyAt(end));
+                i = end + 1;  // disabled, or past b
+            }
+        } else {
+            std::vector<ItemKey> keys;
+            for (std::size_t i = a; i <= b; ++i) {
+                if (i == off || (i > off && !on(i))) continue;
+                if (gen != gen_) return false;
+                keys.push_back(keyAt(i));
+            }
+            next.add(std::span<const ItemKey>(keys));
+        }
+        if (gen != gen_ || next.empty()) return false;
+        if (add) {
+            const std::uint64_t n = selection_.count();
+            for (const ItemSelection::Range& r : next.ranges()) selection_.add(r.first, r.last);
+            return selection_.count() != n;
+        }
+        if (next == selection_) return false;
+        selection_ = std::move(next);
+        return true;
+    }
     if (contiguousKeys()) {
         const ItemKey ka = keyAt(a), kb = keyAt(b);
         if (add) {
@@ -1634,7 +1786,7 @@ void ItemView::activateCurrent() {
     if (cur_ >= count_) return;
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
-    emitActivated(keyAt(cur_));
+    if (usable(cur_)) emitActivated(keyAt(cur_));
 }
 
 void ItemView::emitActivated(ItemKey key) {
@@ -1687,10 +1839,11 @@ bool ItemView::handleEvent(const Event& e) {
             if (!g->repeat) activateCurrent();
             return true;
         case GamepadButton::DPadUp:
-            moveCurrent(has && cur_ > 0 ? cur_ - 1 : 0, false, false);
+            if (const auto to = nearestEnabled(has && cur_ > 0 ? cur_ - 1 : 0, false)) moveCurrent(*to, false, false);
             return true;
         case GamepadButton::DPadDown:
-            moveCurrent(has ? cur_ + 1 : 0, false, false);
+            if (const auto to = nearestEnabled(has ? std::min(cur_ + 1, count_ - 1) : 0, true))
+                moveCurrent(*to, false, false);
             return true;
         default: break;
         }
@@ -1717,7 +1870,7 @@ void ItemView::touchContextPress(Vec2 point) {
         focus();
         if (gone(win) || gen != gen_) return;
     }
-    if (*hit < count_) contextSelect(*hit);
+    if (*hit < count_ && usable(*hit)) contextSelect(*hit);
 }
 
 bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
@@ -1736,7 +1889,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             touchDrag_.reset();
             if (i && *i < count_) {
                 touch_ = TouchPress{p.pointerId, *i, countPress(*i, p.clicks), keyAt(*i)};
-                if (dragEnabled_)
+                if (dragEnabled_ && usable(*i))
                     if (const Context* c = context()) touchDrag_ = TouchDrag{p.pointerId, p.pos, c->time()};
             } else {
                 lastPress_.reset();
@@ -1759,6 +1912,14 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
         }
         const std::size_t index = *hit;
         if (index >= count_) return true;
+        const bool on = itemEnabled(index);  // user code
+        if (gone(win) || gen != gen_) return true;
+        if (!on) {
+            lastPress_.reset();
+            if (p.button == 2) return ScrollArea::handleEvent(e);  // as the space below the rows
+            if (onBranch(index, p.pos)) handleItemPress(index, p);  // user code
+            return true;
+        }
         if (p.button == 2) {
             contextSelect(index);
             return true;  // the window opens the context menu after the Down
@@ -1806,6 +1967,13 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
                 focus();  // user code
                 if (gone(win) || gen != gen_) return true;
             }
+            const bool on = itemEnabled(index);  // user code
+            if (gone(win) || gen != gen_) return true;
+            if (!on) {
+                lastPress_.reset();
+                if (onBranch(index, p.pos)) handleItemPress(index, p);  // user code
+                return true;
+            }
             if (handleItemPress(index, p) || gone(win) || gen != gen_) return true;
             pointerSelect(index, p);
             if (t->clicks == 2 && !gone(win) && gen == gen_ && index < count_) rowDoubleClicked(index, p.pos);
@@ -1814,7 +1982,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
         if (pending_ && pending_->type == p.type && pending_->id == p.pointerId && p.button == 0) {
             const PendingPress press = *pending_;
             pending_.reset();
-            if (captureWithin(p) && press.index < count_) {
+            if (captureWithin(p) && press.index < count_ && usable(press.index)) {
                 const bool changed = selectOnly(press.index);
                 anchor_ = press.index;
                 announce(changed);
@@ -1832,7 +2000,8 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             if (dist > kDragThreshold) {
                 const ItemKey key = std::exchange(dragPress_, std::nullopt)->key;
                 const std::optional<std::size_t> i = indexOfKey(key);
-                if (dragEnabled_ && i && *i < count_ && captureWithin(p) && beginItemDrag(p, *i)) return true;
+                if (dragEnabled_ && i && *i < count_ && captureWithin(p) && usable(*i) && beginItemDrag(p, *i))
+                    return true;
             }
         } else if (touch && touchDrag_ && touchDrag_->id == p.pointerId) {
             // Judged at the first Move past the slop (no timer), before ScrollArea may pan.
@@ -1911,12 +2080,15 @@ bool ItemView::handleKeyDown(const KeyEvent& k) {
     }
     if (to) {
         const bool jump = k.key == Key::Home || k.key == Key::End || k.key == Key::PageUp || k.key == Key::PageDown;
-        moveCurrent(*to, m.shift, primary, jump);
+        const bool forward = k.key == Key::Down || k.key == Key::End || k.key == Key::PageDown;
+        to = nearestEnabled(*to, forward);
+        if (to) moveCurrent(*to, m.shift, primary, jump);
         return true;
     }
     switch (k.key) {
     case Key::Space: {
         if (!has) return false;
+        if (!usable(cur_)) return true;
         bool changed = false;
         if (mode_ == SelectionMode::Multi && m.shift) {
             if (anchor_ >= count_) anchor_ = cur_;
@@ -1968,6 +2140,9 @@ bool ItemView::typeAhead(char c) {
         const std::string text = itemText(i);  // user code
         if (gone(win) || gen != gen_ || behindModel()) return true;
         if (detail::typeAheadMatches(text, prefix)) {
+            const bool on = itemEnabled(i);  // user code
+            if (gone(win) || gen != gen_) return true;
+            if (!on) continue;
             moveCurrent(i, false, false);
             return true;
         }
@@ -2038,7 +2213,7 @@ void ItemView::renewDropLine() {
     // As the drop reads it: the place and the refusal, not the filter.
     c->askRestingDrag(*this, [this](const DragEvent& e) {
         std::optional<DropPlace> place = dropPlaceAt(e.pos);
-        if (place && refusesDrop(e, place->position)) place.reset();
+        if (place && dropRefused(e, place->position)) place.reset();
         setIndicator(place);
     });
 }
@@ -2106,6 +2281,16 @@ std::optional<ItemView::DropPlace> ItemView::dropPlaceAt(Vec2 p) const {
     return place;
 }
 
+bool ItemView::dropRefused(const DragEvent& e, const DropPosition& position) const {
+    if (position.kind == DropPosition::Kind::OnItem) {
+        const std::uint64_t gen = gen_;
+        const std::optional<std::size_t> i = indexOfKey(position.item);
+        // User code (the model) for a row that changed since it was shown.
+        if (i && *i < count_ && (!shownEnabled(*i) || gen != gen_)) return true;
+    }
+    return refusesDrop(e, position);
+}
+
 DropAction ItemView::dragOver(const DragEvent& e) {
     if (!dropEnabled_) {
         endDropLine();
@@ -2120,7 +2305,7 @@ DropAction ItemView::dragOver(const DragEvent& e) {
     handlerTarget_ = false;
     std::optional<DropPlace> place = dropPlaceAt(e.pos);
     DropAction act = DropAction::Ignore;
-    if (place && !refusesDrop(e, place->position)) {
+    if (place && !dropRefused(e, place->position)) {
         if (dropFilter_) {
             auto filter = dropFilter_;  // a copy: the filter may replace it
             act = filter(e, place->position);
@@ -2152,7 +2337,7 @@ bool ItemView::drop(const DragEvent& e, DropAction action) {
     // Read again at the release (no user code): the session re-asks only when the pointer or
     // the modifiers moved, and the rows may have changed since the last Move.
     const std::optional<DropPlace> place = dropPlaceAt(e.pos);
-    if (!place || refusesDrop(e, place->position)) return false;
+    if (!place || dropRefused(e, place->position)) return false;
     dropped.emit(e, place->position, action);  // user code, inside the drop's dispatch scope
     return true;
 }
@@ -2202,7 +2387,7 @@ bool ItemView::rowDragWouldStart(const PointerEvent& p) const {
     const float dist = std::hypot(p.pos.x - touchDrag_->pos.x, p.pos.y - touchDrag_->pos.y);
     const Context* c = context();
     return dist > kLongPressSlop && c && c->time() - touchDrag_->time >= c->gestureSettings().longPressSeconds &&
-           touch_ && touch_->id == p.pointerId && touch_->index < count_ && captureWithin(p);
+           touch_ && touch_->id == p.pointerId && touch_->index < count_ && captureWithin(p) && usable(touch_->index);
 }
 
 void ItemView::captureDropped(PointerType type, std::uint64_t pointerId) {
@@ -2242,9 +2427,11 @@ std::vector<ItemKey> ItemView::draggedKeys(std::size_t pressed) const {
 bool ItemView::beginItemDrag(const PointerEvent& p, std::size_t index) {
     if (behindModel()) return false;  // keys and texts may be other rows'
     std::vector<ItemKey> keys = draggedKeys(index);
-    if (keys.empty()) return false;
     Window* const win = window();
     const std::uint64_t gen = gen_;
+    // App code may have selected disabled rows, which stay (user code: the model).
+    std::erase_if(keys, [&](ItemKey k) { return gen == gen_ && !keyEnabled(k); });
+    if (gone(win) || gen != gen_ || behindModel() || keys.empty()) return false;
     // The indices first (no user code), then the texts (user code: the model).
     std::vector<std::size_t> rows;
     rows.reserve(keys.size());
@@ -2400,8 +2587,12 @@ Rect ItemView::accessibilityPartRect(int index) const {
 
 bool ItemView::accessibilityPartTakesPress(int index, Vec2 p, PointerType type) const {
     if (claimsPointerAt(p, type)) return false;
-    const ViewItem* const item = itemAt(static_cast<std::size_t>(index) / partsPerRow());
-    return !item || item->branch() == ViewItem::Branch::Leaf || !branchRect(*item).contains(p);
+    return !onBranch(static_cast<std::size_t>(index) / partsPerRow(), p);
+}
+
+bool ItemView::onBranch(std::size_t index, Vec2 p) const {
+    const ViewItem* const item = itemAt(index);
+    return item && item->branch() != ViewItem::Branch::Leaf && branchRect(*item).contains(p);
 }
 
 bool ItemView::performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& args) {
@@ -2462,11 +2653,12 @@ void ItemView::describeAccessibilityRow(std::size_t index, AccessInfo& out) cons
     }
     out.rowIndex = partInt(index);
     const ItemKey key = keyAt(index);
-    out.states.disabled = !enabled();
+    const bool on = enabled() && shownEnabled(index);
+    out.states.disabled = !on;
     out.states.selectable = mode_ != SelectionMode::NoSelection;
     out.states.selected = isSelected(key);
     out.states.focused = cur_ == index;
-    if (!enabled()) return;
+    if (!on) return;
     out.actions.add(AccessAction::Activate);
     out.actions.add(AccessAction::Focus);
     if (accessibilityCells() == 0) describeEditable(key, 0, out);
@@ -2483,7 +2675,7 @@ void ItemView::describeEditable(ItemKey key, std::size_t column, AccessInfo& out
 }
 
 bool ItemView::performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& args) {
-    if (!enabled() || index >= count_) return false;
+    if (!enabled() || index >= count_ || !usable(index)) return false;
     switch (action) {
     case AccessAction::Activate:
         if (keysBehind()) return false;

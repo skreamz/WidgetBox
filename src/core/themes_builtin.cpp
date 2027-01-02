@@ -436,8 +436,8 @@ void addRules(Theme& t) {
         t.rule({row, "", WidgetState::Hovered}, {.background = highlight});
         t.rule({row, "", WidgetState::Checked}, {.background = selection});
         t.rule({row, "inactive", WidgetState::Checked}, {.background = inactive});
+        t.rule({row, "", WidgetState::Disabled}, {.foreground = p.textMuted});
     }
-    t.rule({"ListRow", "", WidgetState::Disabled}, {.foreground = p.textMuted});
     t.rule({"TreeRow", "", {}, "branch"}, {.foreground = p.textMuted});
     t.rule({"TreeRow", "", WidgetState::Hovered, "branch"}, {.foreground = p.text});
     // Table headers (2b-2): a bottom line under the sections, each with a 1-unit separator at
@@ -463,6 +463,7 @@ void addRules(Theme& t) {
     t.rule({"GridCell", "", WidgetState::Hovered}, {.background = highlight});
     t.rule({"GridCell", "", WidgetState::Checked}, {.background = selection});
     t.rule({"GridCell", "inactive", WidgetState::Checked}, {.background = inactive});
+    t.rule({"GridCell", "", WidgetState::Disabled}, {.foreground = p.textMuted});
     // Drag and drop (2b-2): the preview follows the pointer on a raised card; muted while
     // nothing accepts the drag.
     t.rule({"DragPreview"}, {.background = p.surfaceRaised,

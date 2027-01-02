@@ -96,6 +96,11 @@ namespace wb {
 /// double click elsewhere on a parent toggles it (setExpandOnDoubleClick, default true) and
 /// emits activated; on a leaf it only emits activated.
 ///
+/// Disabled items (TreeModel::enabled; ItemView, "Disabled rows"): their children have their own state.
+/// One still opens and closes, by its branch arrow, by Left and Right when app code made it current, and
+/// by a screen reader, but not by a double click. Right goes to the first enabled item inside an expanded
+/// one, Left to the nearest enabled item around the current one; without one they are declined.
+///
 /// Drag and drop (ItemView's; drops on items are on by default): positions name a parent and a
 /// child index under it; a drop into a dragged item's own subtree is refused.
 class TreeView : public ItemView {
@@ -282,6 +287,7 @@ protected:
     /// Editing in place: the model's canEdit, commitEdit and text for column 0; no other column.
     ///@{
     bool canEditItem(ItemKey key, std::size_t column) const override;
+    bool keyEnabled(ItemKey key) const override;  ///< TreeModel::enabled
     std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text) override;
     std::string editText(ItemKey key, std::size_t column) const override;
     std::optional<std::string> modelEditText(ItemKey key, std::size_t column) const override;

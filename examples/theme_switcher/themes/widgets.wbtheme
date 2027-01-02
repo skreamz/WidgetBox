@@ -368,17 +368,19 @@ ListRow { background: transparent; color: $text; padding: $item-pad-y $item-pad-
 ListRow:hover { background: alpha($primary, 20%) }
 ListRow:checked { background: alpha($primary, 40%) }
 ListRow.inactive:checked { background: alpha($text-muted, 20%) }
+ListRow:disabled { color: $text-muted }
 TreeView { background: $surface; focus-ring: none }
 TreeRow { background: transparent; color: $text; padding: $item-pad-y $item-pad-x; focus-ring: 1 -1 $focus-ring }
 TreeRow:hover { background: alpha($primary, 20%) }
 TreeRow:checked { background: alpha($primary, 40%) }
 TreeRow.inactive:checked { background: alpha($text-muted, 20%) }
+TreeRow:disabled { color: $text-muted }
 TableBody { background: $surface; focus-ring: none }
 TableRow { background: transparent; color: $text; padding: $item-pad-y $item-pad-x; focus-ring: 1 -1 $focus-ring }
 TableRow:hover { background: alpha($primary, 20%) }
 TableRow:checked { background: alpha($primary, 40%) }
 TableRow.inactive:checked { background: alpha($text-muted, 20%) }
-ListRow:disabled { color: $text-muted }
+TableRow:disabled { color: $text-muted }
 TreeRow::branch { color: $text-muted }
 TreeRow::branch:hover { color: $text }
 // Table headers: a bottom line under the sections, each with a 1-unit right separator; the
@@ -397,6 +399,7 @@ GridCell { background: transparent; color: $text; radius: $radius-md; padding: 6
 GridCell:hover { background: alpha($primary, 20%) }
 GridCell:checked { background: alpha($primary, 40%) }
 GridCell.inactive:checked { background: alpha($text-muted, 20%) }
+GridCell:disabled { color: $text-muted }
 // Drag and drop: the preview follows the pointer on a raised card; muted while nothing accepts
 // the drag.
 DragPreview {

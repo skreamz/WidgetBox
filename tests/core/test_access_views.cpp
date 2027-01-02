@@ -1649,3 +1649,69 @@ TEST_CASE("a part whose description reads other parts is still the one asked for
         CHECK(n->info.name == "Row 400");
     }
 }
+
+// ---- Disabled rows ----
+
+TEST_CASE("a disabled row is told as disabled and takes no action") {
+    Fixture f;
+    auto model = std::make_shared<wb::StringListModel>(std::vector<std::string>{"a", "b", "c"});
+    auto& list = f.win.root().add<wb::ListView>();
+    list.setRowHeight(20).setEditable(true).setModel(model);
+    int activated = 0;
+    list.onActivated([&](ItemKey) { ++activated; });
+    model->setEnabled(1, false);
+    f.activate();
+    CHECK_FALSE(f.node(idOf(list, 1)).info.states.disabled);
+    CHECK(f.node(idOf(list, 1)).info.actions.has(AccessAction::SetText));
+    const wb::AccessInfo& off = f.node(idOf(list, 2)).info;
+    CHECK(off.states.disabled);
+    for (const AccessAction a : {AccessAction::Activate, AccessAction::Focus, AccessAction::SetText, AccessAction::Edit}) {
+        CHECK_FALSE(off.actions.has(a));
+        f.act(idOf(list, 2), a, "x");
+    }
+    CHECK(activated == 0);
+    CHECK_FALSE(list.current());
+    CHECK_FALSE(list.editing());
+    CHECK(model->at(1) == "b");
+    model->setEnabled(1, true);
+    f.frame();
+    f.frame();
+    CHECK_FALSE(f.node(idOf(list, 2)).info.states.disabled);
+}
+
+TEST_CASE("a disabled tree item still expands for a screen reader") {
+    Fixture f;
+    auto store = std::make_shared<wb::TreeStore>();
+    const ItemKey a = store->add(wb::kRootItem, "a");
+    store->add(a, "a1");
+    store->setEnabled(a, false);
+    auto& tree = f.win.root().add<wb::TreeView>();
+    tree.setModel(store);
+    f.activate();
+    CHECK(f.node(idOf(tree, 1)).info.states.disabled);
+    CHECK_FALSE(f.node(idOf(tree, 1)).info.actions.has(AccessAction::Activate));
+    REQUIRE(f.node(idOf(tree, 1)).info.actions.has(AccessAction::Expand));
+    CHECK(f.act(idOf(tree, 1), AccessAction::Expand));
+    CHECK(tree.isExpanded(a));
+    CHECK(f.act(idOf(tree, 1), AccessAction::Collapse));
+    CHECK_FALSE(tree.isExpanded(a));
+}
+
+TEST_CASE("the cells of a table's disabled row are told as disabled and take no text") {
+    Fixture f;
+    auto model = std::make_shared<wb::StringListModel>(std::vector<std::string>{"a", "b"});
+    auto& table = f.win.root().add<wb::TableView>();
+    table.setColumns({{.title = "Name"}});
+    table.setModel(model);
+    table.body().setEditable(true);
+    model->setEnabled(0, false);
+    f.activate();
+    // Two parts per row: the row and its cell.
+    CHECK(f.node(idOf(table.body(), 1)).info.states.disabled);
+    CHECK(f.node(idOf(table.body(), 2)).info.states.disabled);
+    CHECK_FALSE(f.node(idOf(table.body(), 2)).info.actions.has(AccessAction::SetText));
+    f.act(idOf(table.body(), 2), AccessAction::SetText, "x");
+    CHECK(model->at(0) == "a");
+    CHECK_FALSE(f.node(idOf(table.body(), 4)).info.states.disabled);
+    CHECK(f.node(idOf(table.body(), 4)).info.actions.has(AccessAction::SetText));
+}

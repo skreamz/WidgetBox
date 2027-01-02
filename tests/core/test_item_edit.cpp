@@ -2304,3 +2304,62 @@ TEST_CASE("Edit leaves Activate alone") {
         CHECK_FALSE(info.actions.has(AccessAction::Edit));
     }
 }
+
+// ---- Disabled rows ----
+
+TEST_CASE("a disabled row cannot be edited, and Tab passes over it") {
+    ListFixture f({"one", "two", "three"});
+    f.model->setEnabled(1, false);
+    f.update();
+    CHECK_FALSE(f.view->beginEdit(1));
+    f.view->setCurrent(1);
+    f.key(Key::F2);
+    CHECK_FALSE(f.view->editing());
+    f.doubleClick(f.row(1));
+    CHECK_FALSE(f.view->editing());
+    CHECK(f.activations.empty());
+    REQUIRE(f.view->beginEdit(0));
+    f.key(Key::Tab);
+    REQUIRE(f.view->editing());
+    CHECK(f.started.back() == std::pair<ItemKey, std::size_t>{2, 0});
+}
+
+TEST_CASE("an edit in a row that is disabled is cancelled") {
+    ListFixture f;
+    f.edit(0, "zwei");
+    f.model->setEnabled(1, false);  // another row
+    f.update();
+    CHECK(f.view->editing());
+    f.model->setEnabled(0, false);
+    SUBCASE("by the next update") {}
+    SUBCASE("before a commit in between") { f.view->commitEditor(); }
+    f.update();
+    CHECK_FALSE(f.view->editing());
+    CHECK_FALSE(f.editor());
+    CHECK(f.ended == std::vector<Ended>{{0, 0, false}});
+    CHECK(f.model->at(0) == "one");
+    CHECK(f.model->commits == 0);
+    CHECK(f.view->hasFocus());
+}
+
+TEST_CASE("a commit that disables its own row still takes the text") {
+    ListFixture f;
+    f.edit(0, "zwei");
+    f.model->inCommit = [&] { f.model->setEnabled(0, false); };
+    f.key(Key::Enter);
+    f.update();
+    CHECK(f.model->at(0) == "zwei");
+    CHECK(f.ended == std::vector<Ended>{{0, 0, true}});
+    CHECK_FALSE(f.view->editing());
+}
+
+TEST_CASE("a tree's edit ends when its item is disabled") {
+    TreeFixture f;
+    REQUIRE(f.view->beginEdit(f.a));
+    f.type("new");
+    f.store->setEnabled(f.a, false);
+    f.update();
+    CHECK_FALSE(f.view->editing());
+    CHECK(f.store->text(f.a, 0) == "a");
+    CHECK_FALSE(f.view->beginEdit(f.a));
+}

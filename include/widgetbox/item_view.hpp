@@ -55,7 +55,8 @@ struct ItemHeights;
 /// view has focus and its window shows focus (Window::focusVisible). The expander is part
 /// "branch"'s mark when it has one.
 ///
-/// The view sets the index, key, depth, the Checked state (selected rows) and the tag
+/// The view sets the index, key, depth, the Checked state (selected rows), Widget::setEnabled when the
+/// model disables or enables the row (ItemView, "Disabled rows"), and the tag
 /// ("inactive" while rowsActive() is false: by default, while the view has no focus within it):
 /// the view owns the row's tag, so a tag a delegate or host sets on a ViewItem is overwritten at
 /// the next focus change. Its measure is the content's plus the
@@ -186,6 +187,8 @@ private:
     bool current_ = false;
     bool fromRight_ = false;  ///< laid out from right to left by the last arrange
     bool stale_ = false;  ///< bound, but its row changed: bind again
+    bool off_ = false;    ///< its row is disabled, as the model answered last
+    bool askEnabled_ = false;  ///< the row changed: that answer is asked for again
     bool keyDropped_ = false;  ///< shiftKeys dropped key_: the next itemsReordered parks a pinned item
     std::string text_;
     std::optional<Icon> icon_;
@@ -383,6 +386,26 @@ enum class RowSizing : std::uint8_t {
 /// rowsActive() is false (by default: focus is neither on the view nor inside it; "" otherwise);
 /// the current row draws the focus ring while the view has focus and focus is visible.
 ///
+/// Disabled rows (ListModel::enabled, TreeModel::enabled; StringListModel and TreeStore have
+/// setEnabled): drawn with WidgetState::Disabled, a delegate's widgets with them, and told to screen
+/// readers. Only the user is barred: app code may still select one or make it current, and one that is
+/// selected or current when it is disabled stays so.
+/// - The user cannot select, toggle, activate, edit or drag one, nor drop onto it (between rows still
+///   works). A click on one focuses the view and changes nothing else; a secondary press or a touch hold
+///   opens the context menu as on the space below the rows. Its tooltip shows, and the wheel, a pan and
+///   a tree's branch arrow work on it.
+/// - Keys that move the current row land on the nearest enabled row past the place they go to, else on
+///   the nearest before it, else nowhere. Type-ahead passes over disabled rows. Space, Enter and gamepad
+///   A do nothing on a disabled current row, and are used up.
+/// - Shift ranges and Select All leave disabled rows out, also of selection()'s ranges. Select All with
+///   no enabled row changes nothing. A drag of the selection leaves its disabled rows behind.
+/// - A row disabled while it is pressed is not selected, activated or dragged by that press. The next
+///   update cancels an edit open in it, and a running drag that carries it. A focus inside its delegate's
+///   content goes to the view. An open context menu stays.
+/// - The model is asked when a row is shown, when it says that the row changed (rowsChanged,
+///   itemChanged), and when the user does something with one: for Select All, a Shift range and a search
+///   past disabled rows once per row, never for scrolling over rows that are shown already.
+///
 /// Drag and drop (drag_drop.hpp; both off by default).
 /// - Source (setDragEnabled): a mouse or pen primary press on a selected row (selected before
 ///   the press or by it; any row in NoSelection mode) that moves more than kDragThreshold, or a
@@ -444,7 +467,8 @@ enum class RowSizing : std::uint8_t {
 ///   takes the key, so an app's Command on F2 wins), beginEdit() from code, and with
 ///   setEditOnDoubleClick(true) a double click or double tap, which then does not activate the row
 ///   (nor toggle a tree's); on a row that cannot be edited it does what it always does. The row is
-///   revealed and becomes current, the text is selected, and editStarted follows.
+///   revealed and becomes current, the text is selected, and editStarted follows. A disabled row
+///   cannot be edited, by beginEdit either.
 /// - Ending: Enter commits and Escape cancels; focus then returns to the view. Tab and Shift+Tab
 ///   commit and edit the next or previous editable row; after the last one the view has the focus.
 ///   Focus that goes elsewhere commits, after the next layout. Text left as it was ends the edit as
@@ -611,6 +635,10 @@ public:
     /// The key of the row at a view index (none past count()). Runs no user code. Hosts map view
     /// indices to keys with it (a sorted table's drop index).
     std::optional<ItemKey> keyOfIndex(std::size_t index) const;
+    /// Whether the user can use the row at a view index ("Disabled rows" above): asks the model (user
+    /// code). False past count(). While the view is behind its model it answers as the row is shown,
+    /// and true for a row that is not.
+    bool itemEnabled(std::size_t index) const;
     /// A fixed row height (0, the default: derived from the row style). Non-finite or negative
     /// values count as 0.
     ItemView& setRowHeight(float h);
@@ -705,6 +733,7 @@ protected:
     /// tap's release), after the view took focus (when focusOnPress()) and before the selection
     /// changes. True skips the selection and the double-click activation (a tree's branch
     /// arrow). Default false.
+    /// For a disabled row it is called only for a press on the branch arrow, its answer unused.
     virtual bool handleItemPress(std::size_t /*index*/, const PointerEvent& /*e*/) { return false; }
     /// The row's column-0 text, for type-ahead (user code: the model). Default "".
     virtual std::string itemText(std::size_t /*index*/) { return {}; }
@@ -721,7 +750,8 @@ protected:
     /// The number of a column now, none when it is gone. Runs no user code. Default: the name.
     virtual std::optional<std::size_t> editColumnNumber(std::size_t column) const { return column; }
     /// Whether the cell may be edited (user code: the model). Asked for keys that have a row, never
-    /// with a row delegate set; an accessibility description asks too. Default false.
+    /// with a row delegate set; an accessibility description asks too. False for a disabled row (the
+    /// built-in views ask the model's enabled first). Default false.
     virtual bool canEditItem(ItemKey key, std::size_t column) const;
     /// Gives the model the user's text: std::nullopt when it took it, else its message (user
     /// code). It must keep the model alive while it runs. Default: refuses.
@@ -787,6 +817,17 @@ protected:
 
     virtual ItemKey keyAt(std::size_t index) const = 0;
     virtual std::optional<std::size_t> indexOfKey(ItemKey key) const = 0;
+    /// Whether the user can use the row with this key (user code: the model). Asked for keys that have a
+    /// row, never while the view is behind its model. Default true.
+    virtual bool keyEnabled(ItemKey /*key*/) const { return true; }
+    /// itemEnabled as the row is shown: asks the model (user code) only for a row that is not shown, or
+    /// that changed since. For what runs every frame, as an accessibility description.
+    bool shownEnabled(std::size_t index) const;
+    /// Where a key that goes to row `from` lands: the nearest enabled row at or past it (towards the
+    /// end when `forward`), else the nearest before it, else none; also none when user code changed the
+    /// rows meanwhile. With a `stride` (a grid's columns) each way first looks at every stride-th row,
+    /// the same column, then at all of them. User code: itemEnabled.
+    std::optional<std::size_t> nearestEnabled(std::size_t from, bool forward, std::size_t stride = 1) const;
     /// Fills the item's text and icon from the model (user code). Called only from afterLayout()
     /// or handlers, with the item's index, key and depth already set.
     virtual void bindItem(ViewItem& item, std::size_t index) = 0;
@@ -1088,10 +1129,10 @@ protected:
     virtual std::size_t accessibilityCells() const { return 0; }
     /// Row `index` (< count()). Default: ListItem, named by itemText (user code: the model),
     /// rowIndex, selectable (unless NoSelection), selected = isSelected, focused = the current
-    /// row; while enabled() the actions Activate (emits activated for the row, as Enter does for
-    /// the current one) and Focus (setCurrent), and in a view without cells SetText (setItemText)
-    /// and Edit (beginEdit) when the row can be edited in place, both of column 0. Rows
-    /// have no ScrollForward or ScrollBackward, so a screen reader's scroll gesture on a row
+    /// row, disabled = the view or the row is; while neither is, the actions Activate (emits
+    /// activated for the row, as Enter does for the current one) and Focus (setCurrent), and in a
+    /// view without cells SetText (setItemText) and Edit (beginEdit) when the row can be edited in
+    /// place, both of column 0. Rows have no ScrollForward or ScrollBackward, so a screen reader's scroll gesture on a row
     /// reaches the view, which pages. An override calls the base first.
     virtual void describeAccessibilityRow(std::size_t index, AccessInfo& out) const;
     virtual bool performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& args);
@@ -1122,7 +1163,7 @@ private:
     /// @cond WB_INTERNAL
     friend class detail::GestureArena;  // the row drags (gesture.hpp, rule 7)
     friend class detail::ItemEditor;    // the editor reports its keys, focus and destruction
-    friend class Window;                // editCurrent (F2, once no binding took it)
+    friend class Window;                // editCurrent (F2, once no binding took it), pressTarget
     friend class TableBody;             // these three: the books of rows of different heights
     friend class TableView;
     friend class TreeView;
@@ -1162,6 +1203,25 @@ private:
     /// Binds the missing rows, parks the rest, trims the pool, places the items.
     void bindRows();
     void bindOne(ViewItem& item, std::size_t index);
+    /// Shows the row as disabled or not. May run user code: a focus or a capture inside goes.
+    static void setRowOff(ViewItem& item, bool off);
+    /// Asks the model about the changed rows that keep their item for a focus or a press, which are not
+    /// bound again until those go: disabling one ends both. False when user code changed the rows or
+    /// removed the view.
+    bool askPinnedRows();
+    /// For something the user does with a row: itemEnabled, and false when that (user code) changed the
+    /// rows or removed the view.
+    bool usable(std::size_t index) const;
+    /// From afterLayout: cancels the edit in a row that was disabled, and a running drag that carries
+    /// one (user code).
+    void letGoOfDisabled();
+    /// Whether p is on the row's branch arrow. No user code.
+    bool onBranch(std::size_t index, Vec2 p) const;
+    /// refusesDrop, and a drop onto a disabled row.
+    bool dropRefused(const DragEvent& e, const DropPosition& position) const;
+    /// What a press on `hit` goes to: hit while it is enabled; for anything in a disabled row the row's
+    /// view, if that is enabled; else null. No user code.
+    static Widget* pressTarget(Widget* hit);
     ViewItem& createItem();
     void unbind(ViewItem& item);
     /// Puts each pinned item on the index its key has among `newCount` rows (unbound when it has
@@ -1263,6 +1323,7 @@ private:
     /// Rows changed: the next announce outside a hold looks whether the followed keys have a row
     /// and ends the edit of one that has none.
     bool followCheck_ = false;
+    bool askHeld_ = false;  ///< rows changed while an edit was open or a drag ran (letGoOfDisabled)
 
     // ---- Rows of different heights (item_view_heights.cpp) ----
     // For the views that keep their own rows (the tree and the table). None but the last runs user
@@ -1417,7 +1478,8 @@ private:
     /// Whether user code removed the view (or took it out of its window) since `win`.
     bool gone(const Window* win) const;
     /// The selection as `rows` [a, b] (in either order), replacing or added. Both return whether
-    /// the selection changed, in O(log ranges) for a list (no copy of the selection).
+    /// the selection changed. Disabled rows are left out (each row is asked); without one it costs a
+    /// list O(log ranges) more and no copy of the selection.
     bool selectRows(std::size_t a, std::size_t b, bool add);
     bool selectOnly(std::size_t index);
     /// Whether one range of the selection holds every key in [a, b].
@@ -1499,7 +1561,7 @@ private:
     /// From afterLayout: a drag at rest over rows that moved shows where it would drop now, and
     /// nothing while that place is refused. Runs no user code.
     void renewDropLine();
-    /// The keys a drag from row `pressed` carries, in view order. Runs no user code.
+    /// The keys a drag from row `pressed` carries, in view order, disabled rows included. Runs no user code.
     std::vector<ItemKey> draggedKeys(std::size_t pressed) const;
     /// Starts a drag of the selection from row `index` for pointer p (user code: itemText,
     /// dragStarting). True when the drag started.

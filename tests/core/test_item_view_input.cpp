@@ -1067,3 +1067,356 @@ TEST_CASE("a throwing selectionChanged handler does not lose currentChanged") {
     REQUIRE_FALSE(told.empty());
     CHECK(f.list.current() == told.back());
 }
+
+// ---- Disabled rows ----
+
+namespace {
+
+bool off(const ListView& l, std::size_t i) {
+    const ViewItem* it = l.itemAt(i);
+    return it && it->state().has(wb::WidgetState::Disabled);
+}
+
+// Rows that answer from a set, and count how often they are asked.
+struct AskedRows : wb::ListModel {
+    std::size_t rows;
+    std::function<bool(std::size_t)> on = [](std::size_t) { return true; };
+    mutable std::size_t asked = 0;
+    explicit AskedRows(std::size_t n) : rows(n) {}
+    std::size_t rowCount() const override { return rows; }
+    std::string text(std::size_t row, std::size_t) const override { return "r" + std::to_string(row); }
+    bool enabled(std::size_t row) const override {
+        ++asked;
+        return on(row);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a click on a disabled row focuses the view and changes nothing else") {
+    for (const SelectionMode mode : {SelectionMode::Single, SelectionMode::Multi}) {
+        Fixture f;
+        f.list.setSelectionMode(mode);
+        f.model->setEnabled(2, false);
+        f.ctx.update(0);
+        CHECK(off(f.list, 2));
+        CHECK_FALSE(off(f.list, 1));
+        CHECK_FALSE(f.list.itemEnabled(2));
+        CHECK(f.list.itemEnabled(1));
+        CHECK_FALSE(f.list.itemEnabled(1000));
+        f.list.setSelection([] { ItemSelection s; s.add(4, 4); return s; }());
+        REQUIRE(f.list.setCurrent(4));
+        f.selections = 0;
+        f.currents.clear();
+        REQUIRE_FALSE(f.list.hasFocus());
+        f.in.click(row(2));
+        CHECK(f.list.hasFocus());
+        f.in.click(row(2), kCtrl);
+        f.in.click(row(2), kShift);
+        f.in.click(row(2), {}, 0, 2);
+        CHECK(f.ranges() == Ranges{{4, 4}});
+        CHECK(f.list.current() == ItemKey{4});
+        CHECK(f.selections == 0);
+        CHECK(f.currents.empty());
+        CHECK(f.activations.empty());
+        f.model->setEnabled(2, true);
+        f.ctx.update(0);
+        CHECK_FALSE(off(f.list, 2));
+        f.in.click(row(2));
+        CHECK(f.ranges() == Ranges{{2, 2}});
+    }
+}
+
+TEST_CASE("a tap on a disabled row focuses the view and selects nothing") {
+    Fixture f;
+    f.model->setEnabled(2, false);
+    f.ctx.update(0);
+    f.in.pointer(PointerAction::Down, row(2), 0, {}, 1, PointerType::Touch, 5);
+    CHECK_FALSE(f.list.hasFocus());  // it may become a pan
+    f.in.pointer(PointerAction::Up, row(2), 0, {}, 1, PointerType::Touch, 5);
+    CHECK(f.list.hasFocus());
+    CHECK(f.ranges().empty());
+    CHECK_FALSE(f.list.current());
+    // A drag that starts on it pans.
+    f.in.pointer(PointerAction::Down, row(2), 0, {}, 1, PointerType::Touch, 6);
+    for (int i = 1; i <= 4; ++i)
+        f.in.pointer(PointerAction::Move, row(2) - wb::Vec2{0, static_cast<float>(i) * 10}, 0, {}, 1, PointerType::Touch, 6);
+    CHECK(f.list.scrollOffset().y > 0);
+    f.in.pointer(PointerAction::Up, {50, 10}, 0, {}, 1, PointerType::Touch, 6);
+}
+
+TEST_CASE("a right-click on a disabled row opens the menu as on empty space") {
+    Fixture f(5);
+    f.model->setEnabled(2, false);
+    int opened = 0;
+    auto& menu = f.win.overlay().add<wb::Menu>();
+    menu.addAction("Paste", [] {});
+    menu.aboutToOpen.connect([&](wb::Widget&, wb::Vec2) { ++opened; });
+    f.list.setContextMenu(&menu);
+    f.list.setSelectionMode(SelectionMode::Multi);
+    f.list.setSelection([] { ItemSelection s; s.add(0, 1); return s; }());
+    f.ctx.update(0);
+    f.in.click(row(2), {}, 2);
+    CHECK(opened == 1);
+    CHECK(f.ranges() == Ranges{{0, 1}});
+    CHECK_FALSE(f.list.current());
+}
+
+TEST_CASE("keys land on the nearest enabled row past a disabled one, else before it") {
+    Fixture f(30);
+    for (const std::size_t i : {0u, 3u, 4u, 11u, 28u, 29u}) f.model->setEnabled(i, false);
+    f.ctx.update(0);
+    f.list.focus();
+    f.in.key(Key::Down);
+    CHECK(f.list.currentIndex() == std::size_t{1});  // no current row: the first enabled
+    f.in.key(Key::Up);
+    CHECK(f.list.currentIndex() == std::size_t{1});  // nothing enabled above
+    f.in.key(Key::Down);
+    f.in.key(Key::Down);
+    CHECK(f.list.currentIndex() == std::size_t{5});
+    f.in.key(Key::Up);
+    CHECK(f.list.currentIndex() == std::size_t{2});
+    f.in.pad(wb::GamepadButton::DPadDown);
+    CHECK(f.list.currentIndex() == std::size_t{5});
+    f.in.pad(wb::GamepadButton::DPadUp);
+    CHECK(f.list.currentIndex() == std::size_t{2});
+    f.in.key(Key::End);
+    CHECK(f.list.currentIndex() == std::size_t{27});
+    f.in.key(Key::Down);
+    CHECK(f.list.currentIndex() == std::size_t{27});
+    f.in.key(Key::PageDown);
+    CHECK(f.list.currentIndex() == std::size_t{27});
+    f.in.key(Key::Home);
+    CHECK(f.list.currentIndex() == std::size_t{1});
+    f.in.key(Key::PageDown);
+    const std::size_t page = *f.list.currentIndex();
+    CHECK(page > 5);
+    CHECK(f.list.itemEnabled(page));
+    f.in.key(Key::Home);
+    f.model->setEnabled(page, false);
+    f.in.key(Key::PageDown);
+    CHECK(*f.list.currentIndex() > page);
+    CHECK(f.list.itemEnabled(*f.list.currentIndex()));
+}
+
+TEST_CASE("Space, Enter and gamepad A do nothing on a disabled current row") {
+    Fixture f(5);
+    f.list.setSelectionMode(SelectionMode::Multi);
+    f.model->setEnabled(2, false);
+    f.ctx.update(0);
+    f.list.focus();
+    REQUIRE(f.list.setCurrent(2));  // app code may
+    CHECK(f.list.current() == ItemKey{2});
+    f.in.key(Key::Space);
+    f.in.key(Key::Space, kCtrl);
+    f.in.key(Key::Space, kShift);
+    f.in.key(Key::Enter);
+    f.in.pad(wb::GamepadButton::A);
+    CHECK(f.ranges().empty());
+    CHECK(f.activations.empty());
+    f.list.setSelection([] { ItemSelection s; s.add(2, 2); return s; }());
+    CHECK(f.list.isSelected(2));
+}
+
+TEST_CASE("type-ahead passes over disabled rows") {
+    Fixture f(5);
+    f.model->setRows({"apple", "beta", "bear", "cat"});
+    f.model->setEnabled(1, false);
+    f.ctx.update(0);
+    f.list.focus();
+    f.in.key(Key::B);
+    CHECK(f.list.currentIndex() == std::size_t{2});
+}
+
+TEST_CASE("Shift ranges and Select All leave disabled rows out") {
+    Fixture f(10);
+    f.list.setSelectionMode(SelectionMode::Multi);
+    f.model->setEnabled(3, false);
+    f.model->setEnabled(5, false);
+    f.ctx.update(0);
+    f.in.click(row(1));
+    f.in.click(row(7), kShift);
+    CHECK(f.ranges() == Ranges{{1, 2}, {4, 4}, {6, 7}});
+    f.in.key(Key::A, kCtrl);
+    CHECK(f.ranges() == Ranges{{0, 2}, {4, 4}, {6, 9}});
+    const int before = f.selections;
+    f.in.key(Key::A, kCtrl);
+    CHECK(f.selections == before);
+    f.in.click(row(2));
+    f.in.key(Key::Down, kShift);
+    CHECK(f.ranges() == Ranges{{2, 2}, {4, 4}});
+    // The anchor may become disabled: the range still counts from it.
+    f.in.click(row(6));
+    f.model->setEnabled(6, false);
+    f.ctx.update(0);
+    f.in.click(row(8), kShift);
+    CHECK(f.ranges() == Ranges{{7, 8}});
+}
+
+TEST_CASE("100000 rows, Select All with one disabled, two ranges") {
+    Fixture f(0);
+    auto rows = std::make_shared<AskedRows>(100000);
+    rows->on = [](std::size_t i) { return i != 50000; };
+    f.list.setSelectionMode(SelectionMode::Multi).setModel(rows);
+    f.ctx.update(0);
+    f.list.focus();
+    rows->asked = 0;
+    f.in.key(Key::A, kCtrl);
+    CHECK(f.ranges() == Ranges{{0, 49999}, {50001, 99999}});
+    CHECK(rows->asked <= 100010);
+    CHECK(f.selections == 1);
+}
+
+TEST_CASE("the model is asked for the rows that are bound, not for every frame") {
+    Fixture f(0);
+    auto rows = std::make_shared<AskedRows>(1000);
+    f.list.setModel(rows);
+    f.ctx.update(0);
+    CHECK(rows->asked > 0);
+    CHECK(rows->asked < 40);
+    f.list.setScrollOffset({0, 5});  // another row comes into view
+    f.ctx.update(0);
+    rows->asked = 0;
+    for (int i = 0; i < 5; ++i) {
+        f.list.invalidatePaint();
+        f.ctx.update(0.016);
+        f.ctx.render();
+    }
+    f.list.setScrollOffset({0, 9});
+    f.ctx.update(0);
+    CHECK(rows->asked == 0);
+    rows->rowsChanged.emit(1, 1);
+    f.ctx.update(0);
+    CHECK(rows->asked == 1);
+}
+
+TEST_CASE("all rows disabled") {
+    Fixture f(6);
+    f.list.setSelectionMode(SelectionMode::Multi);
+    for (std::size_t i = 0; i < 6; ++i) f.model->setEnabled(i, false);
+    f.ctx.update(0);
+    f.in.click(row(1));
+    CHECK(f.list.hasFocus());
+    for (const Key k : {Key::Down, Key::Up, Key::Home, Key::End, Key::PageDown, Key::PageUp, Key::Space, Key::Enter}) {
+        f.in.key(k);
+        f.in.key(k, kShift);
+    }
+    f.in.key(Key::A, kCtrl);
+    f.in.pad(wb::GamepadButton::DPadDown);
+    f.in.pad(wb::GamepadButton::DPadUp);
+    CHECK(f.ranges().empty());
+    CHECK_FALSE(f.list.current());
+    CHECK(f.selections == 0);
+    CHECK(f.activations.empty());
+    CHECK(f.list.hasFocus());
+}
+
+TEST_CASE("a row disabled while it is selected, hovered or pressed") {
+    Fixture f(6);
+    f.in.click(row(2));
+    f.in.pointer(PointerAction::Move, row(2));
+    REQUIRE(f.list.itemAt(2)->state().has(wb::WidgetState::Hovered));
+    f.model->setEnabled(2, false);
+    f.ctx.update(0);
+    CHECK(f.list.isSelected(2));
+    CHECK(f.list.current() == ItemKey{2});
+    CHECK(checked(*f.list.itemAt(2)));
+    CHECK_FALSE(f.list.itemAt(2)->state().has(wb::WidgetState::Hovered));
+    CHECK(f.list.hasFocus());
+    // Between the presses of a double click.
+    f.in.pointer(PointerAction::Down, row(4));
+    f.in.pointer(PointerAction::Up, row(4));
+    f.model->setEnabled(4, false);
+    f.in.click(row(4), {}, 0, 2);
+    CHECK(f.activations.empty());
+    // A press that waits for its release (in the selection, with drags on).
+    f.list.setSelectionMode(SelectionMode::Multi).setDragEnabled(true);
+    f.list.setSelection([] { ItemSelection s; s.add(0, 1); return s; }());
+    f.in.pointer(PointerAction::Down, row(1));
+    f.model->setEnabled(1, false);
+    f.in.pointer(PointerAction::Up, row(1));
+    CHECK(f.ranges() == Ranges{{0, 1}});
+}
+
+TEST_CASE("a disabled row's widgets are disabled with it, and a focus in them goes to the view") {
+    Fixture f(6);
+    int clicks = 0;
+    f.list.setDelegate({[&](ViewItem& it) -> wb::Widget& {
+                            auto& b = it.add<wb::Button>("x");
+                            b.clicked.connect([&] { ++clicks; });
+                            return b;
+                        },
+                        {}});
+    f.ctx.update(0);
+    f.in.click(row(1));
+    CHECK(clicks == 1);
+    wb::Widget& button = *f.list.itemAt(1)->children().front();
+    button.focus();
+    REQUIRE(button.hasFocus());
+    f.model->setEnabled(1, false);
+    f.ctx.update(0);
+    CHECK(off(f.list, 1));
+    CHECK_FALSE(button.enabled());
+    CHECK(f.list.hasFocus());
+    f.in.click(row(1));
+    CHECK(clicks == 1);
+    f.model->setEnabled(1, true);
+    f.ctx.update(0);
+    f.in.click(row(1));
+    CHECK(clicks == 2);
+}
+
+TEST_CASE("a disabled row keeps its state while rows are inserted, moved and scrolled") {
+    Fixture f(100);
+    f.model->setEnabled(2, false);
+    f.ctx.update(0);
+    f.model->insert(0, "new");
+    f.ctx.update(0);
+    CHECK_FALSE(off(f.list, 2));
+    CHECK(off(f.list, 3));
+    f.model->move(3, 1, 0);
+    f.ctx.update(0);
+    CHECK(off(f.list, 0));
+    CHECK_FALSE(off(f.list, 3));
+    for (const float y : {0.f, 90.f, 700.f, 0.f}) {
+        f.list.setScrollOffset({0, y});
+        f.ctx.update(0);
+        for (std::size_t i = 0; i < 100; ++i)
+            if (f.list.itemAt(i)) CHECK(off(f.list, i) == (i == 0));
+    }
+}
+
+TEST_CASE("a handler or a model that changes the rows while a disabled row is looked at") {
+    Fixture f(0);
+    auto rows = std::make_shared<AskedRows>(50);
+    f.list.setSelectionMode(SelectionMode::Multi).setModel(rows);
+    f.ctx.update(0);
+    f.list.focus();
+    bool armed = true;
+    rows->on = [&, r = rows.get()](std::size_t i) {
+        if (i == 20 && armed) {
+            armed = false;
+            r->rows = 5;
+            r->reset.emit();
+        }
+        return i != 3;
+    };
+    f.in.key(Key::A, kCtrl);
+    CHECK(f.list.count() == 5);
+    CHECK(f.ranges().empty());
+    f.in.key(Key::A, kCtrl);
+    CHECK(f.ranges() == Ranges{{0, 2}, {4, 4}});
+}
+
+TEST_CASE("the tooltip of a disabled row still shows") {
+    Fixture f(5);
+    f.model->setRows({std::string(200, 'w'), "b"});
+    f.model->setEnabled(0, false);
+    f.ctx.update(0);
+    f.in.pointer(PointerAction::Move, row(0));
+    f.ctx.update(1);
+    f.ctx.update(0);
+    bool shown = false;
+    for (const auto& c : f.win.overlay().children()) shown = shown || (c->typeName() == "Tooltip" && c->visible());
+    CHECK(shown);
+}

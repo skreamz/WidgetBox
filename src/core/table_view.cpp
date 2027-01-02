@@ -340,6 +340,8 @@ std::optional<std::size_t> TableBody::editColumnNumber(std::size_t column) const
     return i == npos ? std::nullopt : std::optional<std::size_t>{i};
 }
 
+bool TableBody::keyEnabled(ItemKey key) const { return detail::rowEnabled(model_, key); }
+
 bool TableBody::canEditItem(ItemKey key, std::size_t column) const {
     const std::size_t i = table_->indexOfId(column);
     if (i == npos || behindModel()) return false;
@@ -483,13 +485,16 @@ void TableBody::describeAccessibilityCell(std::size_t index, std::size_t cell, A
         const ViewItem* item = itemAt(index);
         const bool shown = item && item->cells().size() == t.visible_.size();
         out.name = shown ? std::string_view(item->cells()[cell].text) : std::string_view{};
+        if (!shownEnabled(index)) out.states.disabled = true;
         return;
     }
     const std::size_t column = t.columns_[t.visible_[cell]].modelColumn;
     const ItemKey key = keyAt(index);
     if (key < m->rowCount()) m->textInto(static_cast<std::size_t>(key), column, out.name);
+    const bool on = shownEnabled(index);  // user code: the model, unless the row is shown
+    if (!on) out.states.disabled = true;
     if (cell >= t.visible_.size()) return;  // the model's text is user code
-    if (enabled()) describeEditable(key, static_cast<std::size_t>(t.ids_[t.visible_[cell]]), out);
+    if (enabled() && on) describeEditable(key, static_cast<std::size_t>(t.ids_[t.visible_[cell]]), out);
 }
 
 bool TableBody::performAccessibilityCellAction(std::size_t index, std::size_t cell, AccessAction action,

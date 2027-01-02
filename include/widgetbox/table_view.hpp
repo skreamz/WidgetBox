@@ -430,6 +430,7 @@ protected:
     bool keysShiftWithRows() const override { return !sorted_; }
     bool contiguousKeys() const override { return !sorted_; }
     std::optional<std::size_t> modelRowCount() const override;
+    bool keyEnabled(ItemKey key) const override;  ///< ListModel::enabled
     /// Plain item bookkeeping while unsorted; while sorted the keys shift, and the rows sort again
     /// at the last change (more == false).
     void applyRowChange(const RowChange& c, bool more) override;
