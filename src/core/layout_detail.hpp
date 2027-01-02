@@ -73,8 +73,8 @@ Size preferredSize(Widget& c, Size available, std::optional<float> fixedWidth = 
 
 // A minContent child's floor on one axis (vertical: the height): what it measures with zero
 // room on that axis and `avail` across, within its limits `l`. With an aspect ratio, the natural
-// size the ratio gives the measure (unshrunk). 0 without minContent. Shared by Row, Column, Grid
-// and FlowGrid.
+// size the ratio gives the measure (unshrunk). 0 without minContent. Shared by Row, Column,
+// WrapRow, Grid and FlowGrid.
 float minContentOf(Widget& c, bool vertical, Size avail, const Limits& l);
 
 // A child of a Row, Column (vertical) or WrapRow line while it is laid out: its sizes, limits and

@@ -45,6 +45,17 @@ struct Wrapping : wb::Widget {
     }
 };
 
+// Measures its child without a width or a height, and then arranges it 100 wide.
+struct Unbounded : wb::Widget {
+    Size first;
+    WB_TEST_NOINLINE void arrange(Rect r) override {
+        Widget::arrange(r);
+        wb::Widget& child = *children().front();
+        first = child.measureCached({kInf, kInf});
+        child.arrangeCached({r.x, r.y, 100, r.h});
+    }
+};
+
 // A WrapRow alone in a window, without a parent that lays it out: place() does.
 struct Rig {
     wb::Context ctx;
@@ -241,6 +252,23 @@ TEST_CASE("wrap row: preferred, minimum and maximum sizes") {
     CHECK(r.row.lineCount() == 2);
 }
 
+TEST_CASE("wrap row: a minContent child keeps its widest word's width") {
+    Rig r;
+    r.row.setSpacing(0);
+    auto& a = r.leaf(30);
+    auto& text = r.row.add<Wrapping>(Size{200, 10}, 130.f);
+    auto& last = r.leaf(30);
+    r.place(100);
+    CHECK(text.bounds() == Rect{0, 20, 100, 20});
+    text.layout().minContent = true;
+    r.place(100);
+    CHECK(r.row.lineCount() == 3);
+    CHECK(a.bounds() == Rect{0, 0, 30, 20});
+    CHECK(text.bounds() == Rect{0, 20, 130, 20});
+    CHECK(last.bounds() == Rect{0, 40, 30, 20});
+    CHECK(r.row.measure({100, kInf}) == Size{130, 60});
+}
+
 TEST_CASE("wrap row: an aspect ratio") {
     Rig r;
     r.row.setSpacing(0);
@@ -321,6 +349,7 @@ TEST_CASE("wrap row: its height is right in the first frame") {
     auto& win = ctx.createWindow({.size{100, 400}});
     wb::WrapRow* row = nullptr;
     wb::Widget* after = nullptr;
+    Unbounded* unbounded = nullptr;
     const auto fill = [&](wb::Widget& parent) {
         row = &parent.add<wb::WrapRow>();
         for (int i = 0; i < 5; ++i) row->add<CountingLeaf>(Size{40, 20});
@@ -338,11 +367,8 @@ TEST_CASE("wrap row: its height is right in the first frame") {
         after = &col.add<CountingLeaf>();
     }
     SUBCASE("in a Column that is measured without a width") {
-        auto& area = win.root().add<wb::ScrollArea>();
-        area.layout().stretch = 1;
-        auto& grid = area.add<wb::Grid>().setColumns({0});
-        auto& col = grid.add<wb::Column>();
-        col.layout().maxSize.w = 100;
+        unbounded = &win.root().add<Unbounded>();
+        auto& col = unbounded->add<wb::Column>();
         fill(col);
         after = &col.add<CountingLeaf>();
     }
@@ -365,6 +391,7 @@ TEST_CASE("wrap row: its height is right in the first frame") {
     }
     ctx.update(0);
     REQUIRE(row);
+    if (unbounded) CHECK(unbounded->first == Size{232, 30});  // one line, and `after` below it
     CHECK(row->bounds().h == height);
     CHECK(after->bounds().y == row->bounds().y + height);
     CHECK(row->children().back()->bounds().y + 20 == row->bounds().y + height);

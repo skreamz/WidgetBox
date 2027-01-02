@@ -115,10 +115,11 @@ enum class Align { Start, Center, End, Fill };
 enum class LayoutDirection : std::uint8_t { LeftToRight, RightToLeft };
 
 /// Where a Row, Column or Panel, or each line of a WrapRow, places its children along its own
-/// direction when they leave space over (setMainAlign). Center floors where the group starts to a whole layout unit (never
-/// before the leading edge), the children following at the exact spacing; SpaceBetween floors the
-/// children between the first and the last. What stands at an edge (the first child of Start and
-/// SpaceBetween, the last of End and SpaceBetween) stands exactly there, on a fraction too.
+/// direction when they leave space over (setMainAlign). Center floors where the group starts to a
+/// whole layout unit (never before the leading edge), the children following at the exact spacing;
+/// SpaceBetween floors the children between the first and the last. What stands at an edge (the
+/// first child of Start and SpaceBetween, the last of End and SpaceBetween) stands exactly there,
+/// on a fraction too.
 enum class MainAlign : std::uint8_t {
     /// Packed at the leading edge, the spare space after them. The default.
     Start,
@@ -205,15 +206,15 @@ struct LayoutParams {
     /// Width over height; 0 (the default), a negative or a non-finite value means none. Measure
     /// reports a size with this ratio: the preferred axis set gives the other, else the measured
     /// width gives the height, shrunk with the ratio kept when it overflows the available size.
-    /// In a Row, WrapRow, Column, Grid, FlowGrid or Canvas the widget gets the largest box with this ratio
-    /// inside the room the layout gives it, then clamped to minSize and maxSize (a minimum wins
-    /// over the ratio). Across a Row, a WrapRow's line or a Column it is placed by crossAlign and along it centred; in
-    /// a Grid or FlowGrid cell or a Canvas child's anchored rect crossAlign places it on both
-    /// axes. Align::Fill counts as Center.
+    /// In a Row, WrapRow, Column, Grid, FlowGrid or Canvas the widget gets the largest box with this
+    /// ratio inside the room the layout gives it, then clamped to minSize and maxSize (a minimum
+    /// wins over the ratio). Across a Row, a WrapRow's line or a Column it is placed by crossAlign
+    /// and along it centred; in a Grid or FlowGrid cell or a Canvas child's anchored rect crossAlign
+    /// places it on both axes. Align::Fill counts as Center.
     float aspectRatio = 0.f;
-    /// On: in a Row, WrapRow, Column or Grid the widget never shrinks below its min-content size on the
-    /// layout's main axis (a Grid: across its stretch columns and down its stretch rows), what it
-    /// measures with zero room on that axis: a wrapping Label's widest word (or other unbreakable
+    /// On: in a Row, WrapRow, Column or Grid the widget never shrinks below its min-content size on
+    /// the layout's main axis (a Grid: across its stretch columns and down its stretch rows), what
+    /// it measures with zero room on that axis: a wrapping Label's widest word (or other unbreakable
     /// piece), other widgets their natural size. In a FlowGrid its columns are at least as wide as its
     /// min-content width needs (a span-n child's divided across its n columns and their gaps), so fewer
     /// columns fit. maxSize still caps it and a larger minSize wins. When every child is at its floor
