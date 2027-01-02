@@ -1206,3 +1206,19 @@ TEST_CASE("text dragged out of the picker's hex field without the focus sets the
     CHECK(f.rec.begun == 1);
     CHECK(f.rec.ended == std::vector<bool>{true});
 }
+
+TEST_CASE("the picker may be removed by a handler of an Enter that a host sends to its hex field") {
+    PickerFixture f;
+    wb::TextField* hex = hexField(f.picker);
+    REQUIRE(hex);
+    bool gone = false;
+    f.picker.destroyed.connect([&gone] { gone = true; });
+    SUBCASE("by colorChanged") { f.picker.onColorChanged([&f](const ColorF&) { f.picker.remove(); }); }
+    SUBCASE("by editEnded") { f.picker.onEditEnded([&f](bool) { f.picker.remove(); }); }
+    hex->focus();
+    hex->selectAll();
+    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"#00ff00"});
+    f.ctx.update(0);
+    hex->handleEvent(wb::KeyEvent{Key::Enter, true, false, {}});
+    CHECK(gone);
+}

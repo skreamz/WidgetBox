@@ -1982,3 +1982,22 @@ TEST_CASE("DateField: removed by a handler of a SetText") {
         CHECK(f.changed.size() == (byDate ? 1u : 0u));
     }
 }
+
+TEST_CASE("DateField: removed by a handler of an Enter that a host sends itself") {
+    for (const bool byDate : {false, true}) {
+        CAPTURE(byDate);
+        DateFixture f;
+        bool gone = false;
+        f.df.destroyed.connect([&gone] { gone = true; });
+        wb::TextField& t = f.df.textField();
+        if (byDate) f.df.onDateChanged([&f](std::optional<Date>) { f.df.remove(); });
+        else t.onCommit([&f](const std::string&) { f.df.remove(); });
+        t.focus();
+        t.selectAll();
+        f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"2026-03-04"});
+        f.ctx.update(0);
+        t.handleEvent(wb::KeyEvent{wb::Key::Enter, true, false, {}});
+        CHECK(gone);
+        CHECK(f.changed.size() == (byDate ? 1u : 0u));
+    }
+}

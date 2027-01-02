@@ -44,6 +44,13 @@ bool startsScrub(Vec2 start, Vec2 now, bool touch) {
     return dx > kDragThreshold && (!touch || dx > dy);
 }
 
+// Whether w and every widget around it are visible.
+bool visibleInTree(const Widget& w) {
+    for (const Widget* p = &w; p; p = p->parent())
+        if (!p->visible()) return false;
+    return true;
+}
+
 // The characters detail::evaluateExpression can read in any region: digits, a decimal point or
 // comma, the operators and signs, parentheses, spaces and tabs, and an exponent's e or E.
 bool expressionCharacter(char32_t c) {
@@ -286,6 +293,9 @@ NumberField& NumberField::setPlaceholder(std::string text) {
 bool NumberField::keySessionStranded() const { return keySession_ && !inSession_; }
 
 void NumberField::runSession(double v, bool step) {
+    // First, so that it goes last: a handler's removal waits for the whole session and for `leave`.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
     if (keySessionStranded()) endKeySession(true);
     keyStart_ = value_;
     keySession_ = true;
@@ -303,12 +313,7 @@ void NumberField::runSession(double v, bool step) {
         applyPlaceholder();
     }
     showValue();
-    // A scope for the feedback: a handler's removal waits for valueChanged and editEnded.
-    std::optional<Context::DispatchGuard> guard;
-    if (Context* c = context(); c && step) {
-        guard.emplace(*c);
-        c->emitFeedback(UiFeedback::Step, this);
-    }
+    if (Context* c = context(); c && step) c->emitFeedback(UiFeedback::Step, this);
     valueChanged.emit(value_);
     keySession_ = false;
     editEnded.emit(true);
@@ -316,6 +321,8 @@ void NumberField::runSession(double v, bool step) {
 
 void NumberField::endKeySession(bool commit) {
     if (!keySessionStranded()) return;
+    std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for editEnded
+    if (Context* c = context()) guard.emplace(*c);
     if (!commit && value_ != keyStart_) {
         value_ = keyStart_;
         showValue();
@@ -358,11 +365,14 @@ void NumberField::stepBy(double delta) {
 
 void NumberField::beginScrub() {
     if (scrubbing_ || readOnly()) return;
-    if (endOwed_) {  // a dropped scrub's end that afterLayout() has not sent yet
-        endOwed_ = false;
-        editEnded.emit(true);
+    if (endOwed_ || keySessionStranded()) {  // an end that has not been sent yet
+        const std::weak_ptr<int> token = alive_;
+        if (!payOwedEnd()) return;
+        if (keySessionStranded()) endKeySession(true);
+        // Its handler may have hidden, disabled or removed the field, and nothing would end this scrub.
+        if (token.expired() || removalPendingFor(*this)) return;
+        if (!enabled() || readOnly() || scrubbing_ || !visibleInTree(*this)) return;
     }
-    if (keySessionStranded()) endKeySession(true);
     scrubStart_ = value_;
     scrubOffset_ = 0;
     double speed = 0;
@@ -399,6 +409,8 @@ void NumberField::scrubBy(float dxLayout, Modifiers mods) {
 
 void NumberField::endScrub(bool commit) {
     if (!scrubbing_) return;
+    std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for editEnded
+    if (Context* c = context()) guard.emplace(*c);
     if (!commit && value_ != scrubStart_) {
         value_ = scrubStart_;
         showValue();
@@ -406,6 +418,13 @@ void NumberField::endScrub(bool commit) {
     }
     scrubbing_ = false;
     editEnded.emit(commit);
+}
+
+bool NumberField::payOwedEnd() {
+    if (!std::exchange(endOwed_, false)) return true;
+    const std::weak_ptr<int> token = alive_;
+    editEnded.emit(true);
+    return !token.expired() && !removalPendingFor(*this);
 }
 
 void NumberField::deferEnd() {
@@ -433,6 +452,8 @@ void NumberField::afterLayout() {
 // --- Input ------------------------------------------------------------------------------------
 
 bool NumberField::handleEvent(const Event& e) {
+    std::optional<Context::DispatchGuard> guard;  // a host may send the event itself, and the handlers may remove this field
+    if (Context* c = context()) guard.emplace(*c);
     const auto toTextField = [&] {
         const bool wasComposing = composing();
         const bool used = TextField::handleEvent(e);
@@ -446,6 +467,12 @@ bool NumberField::handleEvent(const Event& e) {
         // The first pointer owns the press: another pointer's Down neither replaces it nor
         // reaches the text field.
         if (press_) return p->action == PointerAction::Down && p->type != PointerType::Touch;
+        // The end of a scrub whose release was lost comes before this press. Its handler may have
+        // hidden, disabled or removed the field: the press is gone then.
+        if (endOwed_ && p->action == PointerAction::Down && p->button == 0) {
+            if (!payOwedEnd()) return true;
+            if (!holdsCapture(*p)) return p->type != PointerType::Touch;
+        }
         // A scrub another driver opened (a DragLabel, a host) owns the gesture too.
         if (scrubbing_ && p->action == PointerAction::Down) return p->type != PointerType::Touch;
         // Read-only: no scrub, so the press is the text field's (focus, selection).
@@ -662,11 +689,18 @@ PlatformBackend::Cursor DragLabel::cursor() const {
 bool DragLabel::handleEvent(const Event& e) {
     auto* p = std::get_if<PointerEvent>(&e);
     if (!p) return Label::handleEvent(e);
+    std::optional<Context::DispatchGuard> guard;  // as NumberField's: the target's handlers may remove this label
+    if (Context* c = context()) guard.emplace(*c);
     const bool touch = p->type == PointerType::Touch;
     if (press_ && (press_->type != p->type || press_->id != p->pointerId))  // the first pointer owns it
         return p->action == PointerAction::Down && !touch;
     if (!press_) {
         if (p->action != PointerAction::Down || p->button != 0 || !target() || !target()->enabled()) return false;
+        if (NumberField* const t = target(); t->endOwed_) {  // as the field's own press
+            const bool there = t->payOwedEnd();
+            if (removalPendingFor(*this) || !holdsCapture(*p)) return !touch;
+            if (!there || target() != t || !t->enabled() || !visibleInTree(*t)) return !touch;
+        }
         press_ = Press{p->type, p->pointerId, p->pos, p->pos.x};
         detail::HoldHook::continuousDrag(*this);  // held still then dragged, it scrubs
         return !touch;  // a touch Down is never consumed

@@ -1218,3 +1218,116 @@ TEST_CASE("setText inside a NumberField's rejected keeps its entry rules") {
         CHECK(commits.empty());
     }
 }
+
+TEST_CASE("a scrub that starts in the frame of a lost release ends the old one at its press") {
+    for (const bool onLabel : {false, true})
+        for (const int what : {0, 1, 2, 3}) {  // the editEnded handler: nothing, disables, hides, removes
+            CAPTURE(onLabel);
+            CAPTURE(what);
+            Fixture f;
+            f.nf.setStep(1).setValue(10);
+            bool gone = false, armed = true;
+            f.nf.destroyed.connect([&gone] { gone = true; });
+            f.nf.onEditEnded([&, what](bool) {
+                if (!std::exchange(armed, false)) return;
+                if (what == 1) f.nf.setEnabled(false);
+                if (what == 2) f.nf.setVisible(false, wb::Transition::Immediate);
+                if (what == 3) f.nf.remove(wb::Transition::Immediate);
+            });
+            const auto at = [&](float dx) { return onLabel ? f.labelAt(dx) : f.at(dx); };
+            const wb::Vec2 from = at(0), to = at(8);
+            f.ptr(PointerAction::Down, from);
+            f.ptr(PointerAction::Move, to);
+            REQUIRE(f.rec.begun == 1);
+            // No Up. The next press and its drag come in one update.
+            f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, from});
+            f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Move, PointerType::Mouse, to});
+            f.ctx.update(0);
+            CHECK(f.rec.ended == std::vector<bool>{true});
+            CHECK(gone == (what == 3));
+            CHECK(f.rec.begun == (what == 0 ? 2 : 1));
+            if (gone) continue;
+            CHECK(f.nf.editing() == (what == 0));
+            f.ptr(PointerAction::Up, to);
+            if (what == 0) CHECK(f.rec.ended == std::vector<bool>{true, true});
+            // It scrubs again afterwards.
+            f.nf.setEnabled(true);
+            f.nf.setVisible(true, wb::Transition::Immediate);
+            f.ctx.update(1);
+            const int begun = f.rec.begun;
+            f.ptr(PointerAction::Down, at(0));
+            f.ptr(PointerAction::Move, at(8));
+            f.ptr(PointerAction::Up, at(8));
+            CHECK(f.rec.begun == begun + 1);
+            CHECK_FALSE(f.nf.editing());
+        }
+}
+
+TEST_CASE("beginScrub starts nothing when the end it owes disables the field") {
+    Fixture f;
+    f.nf.setStep(1).setValue(10);
+    f.nf.onEditEnded([&f](bool) { f.nf.setEnabled(false); });
+    f.ptr(PointerAction::Down, f.labelAt());
+    f.ptr(PointerAction::Move, f.labelAt(8));
+    f.label.setVisible(false, wb::Transition::Immediate);  // the capture goes: the end is owed
+    f.nf.beginScrub();                                    // a host's own handle
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    CHECK(f.rec.begun == 1);
+    CHECK_FALSE(f.nf.editing());
+}
+
+// Nothing around a direct call makes a removal wait, so these are for the ASan run above all.
+TEST_CASE("a NumberField may be removed by the handlers of an event that a host sends itself") {
+    Fixture f;
+    f.nf.setStep(1).setValue(10);
+    bool gone = false;
+    f.nf.destroyed.connect([&gone] { gone = true; });
+    const auto ptr = [](PointerAction a, wb::Vec2 p) { return wb::PointerEvent{a, PointerType::Mouse, p}; };
+    const auto removeAtEnd = [&f] { f.nf.onEditEnded([&f](bool) { f.nf.remove(); }); };
+    SUBCASE("a step") {
+        removeAtEnd();
+        f.nf.focus();
+        CHECK(f.nf.handleEvent(wb::KeyEvent{Key::Up, true, false, {}}));
+    }
+    SUBCASE("the end of a composition") {
+        f.nf.focus();
+        f.ctx.queueEvent(f.win.id(), wb::TextEditingEvent{"5", -1, -1});
+        f.ctx.update(0);
+        f.nf.changed.connect([&f](const std::string&) { f.nf.remove(); });
+        f.nf.handleEvent(wb::TextInputEvent{"5"});
+    }
+    SUBCASE("the release of a scrub") {
+        removeAtEnd();
+        f.nf.handleEvent(ptr(PointerAction::Down, f.at()));
+        f.nf.handleEvent(ptr(PointerAction::Move, f.at(8)));
+        REQUIRE(f.nf.editing());
+        f.nf.handleEvent(ptr(PointerAction::Up, f.at(8)));
+    }
+    SUBCASE("a scrub that is cancelled") {
+        f.nf.beginScrub();
+        f.nf.scrubBy(100, {});
+        f.nf.onValueChanged([&f](double) { f.nf.remove(); });
+        f.nf.endScrub(false);
+        CHECK(f.rec.ended == std::vector<bool>{false});
+    }
+    SUBCASE("a press that ends a lost scrub") {
+        removeAtEnd();
+        f.ptr(PointerAction::Down, f.at());
+        f.ptr(PointerAction::Move, f.at(8));
+        f.nf.setEnabled(false);  // the capture goes, and the end is owed
+        f.nf.setEnabled(true);
+        f.nf.handleEvent(ptr(PointerAction::Down, f.at()));
+    }
+    SUBCASE("a press on its label that ends a lost scrub") {
+        f.nf.onEditEnded([&f](bool) {
+            f.nf.remove();
+            f.label.remove();
+        });
+        f.ptr(PointerAction::Down, f.labelAt());
+        f.ptr(PointerAction::Move, f.labelAt(8));
+        f.label.setEnabled(false);
+        f.label.setEnabled(true);
+        f.label.handleEvent(ptr(PointerAction::Down, f.labelAt()));
+    }
+    CHECK(gone);
+}

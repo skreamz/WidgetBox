@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <utility>
 
 #include "hold_hook.hpp"
@@ -177,7 +178,14 @@ struct VirtualStick::Impl final : detail::TouchHeld {
     }
 
     void press(const PointerEvent& e) {
-        if (owed) finish();  // a release still owed comes first
+        std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for the end
+        if (Context* c = self.context()) guard.emplace(*c);
+        if (owed) {  // a release still owed comes first
+            finish();
+            // Its handler may have hidden, disabled or removed the stick: the new press is gone too,
+            // and no release would end it.
+            if (self.removalPendingFor(self) || !self.holdsCapture(e)) return;
+        }
         Context* c = self.context();
         if (!c) return;
         if (ctx && ctx != c) detail::TouchHook::remove(*ctx, *this);
@@ -195,6 +203,8 @@ struct VirtualStick::Impl final : detail::TouchHeld {
     // Lets go: 0, moved(0), released. User code.
     void finish() {
         if (!active && !owed) return;
+        std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for the end
+        if (Context* c = self.context()) guard.emplace(*c);
         active = false;
         owed = false;
         value = reported = knob = {};
@@ -379,7 +389,14 @@ struct TouchButton::Impl final : detail::TouchHeld {
     bool owns(const PointerEvent& e) const { return down && e.type == type && e.pointerId == id; }
 
     void press(const PointerEvent& e) {
-        if (owed) finish();  // a release still owed comes first
+        std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for the end
+        if (Context* c = self.context()) guard.emplace(*c);
+        if (owed) {  // a release still owed comes first
+            finish();
+            // As VirtualStick's. A screen reader's tap captures nothing, and is let go at once.
+            const bool tap = e.pointerId == kAccessibilityTapPointer;
+            if (self.removalPendingFor(self) || (tap ? !self.enabled() : !self.holdsCapture(e))) return;
+        }
         Context* c = self.context();
         if (!c) return;
         if (ctx && ctx != c) detail::TouchHook::remove(*ctx, *this);
@@ -423,6 +440,8 @@ struct TouchButton::Impl final : detail::TouchHeld {
 
     void finish() {
         if (!down && !owed) return;
+        std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for the end
+        if (Context* c = self.context()) guard.emplace(*c);
         down = false;
         owed = false;
         const bool zero = reported != 0;
@@ -715,6 +734,8 @@ bool TouchButton::performAccessibilityAction(AccessAction action, const AccessAr
     if (action != AccessAction::Activate) return Widget::performAccessibilityAction(action, args);
     Impl& b = *impl_;
     if (!enabled() || b.down || !window()) return false;
+    std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for the end
+    if (Context* c = context()) guard.emplace(*c);
     PointerEvent tap{.action = PointerAction::Down, .type = PointerType::Touch, .pos = bounds().center()};
     tap.pointerId = kAccessibilityTapPointer;
     b.press(tap);

@@ -605,6 +605,7 @@ TEST_CASE("a committed handler may remove the ComboBox") {
     f.type("e");
     REQUIRE(f.cb.isOpen());
     SUBCASE("Enter") { f.key(Key::Enter); }
+    SUBCASE("Enter sent by a direct call") { f.cb.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}}); }
     SUBCASE("blur") { f.key(Key::Tab); }
     SUBCASE("choice") {
         f.key(Key::Down);

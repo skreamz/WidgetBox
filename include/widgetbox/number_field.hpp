@@ -350,6 +350,8 @@ private:
     bool handlePress(const PointerEvent& p);
     /// A scrub that lost its capture: closes it without user code and owes editEnded(true).
     void deferEnd();
+    /// Sends the editEnded(true) that is owed, if one is. User code: false when it removed the field.
+    bool payOwedEnd();
     /// The range as set by setRange, for the drag speed and the fill (not the integer clamp).
     bool rangeFinite() const;
 

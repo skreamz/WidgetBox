@@ -1096,3 +1096,28 @@ TEST_CASE("a SetText whose setter or committed handler removes the text row") {
                 CHECK(sets == (inSetter || combo ? 1 : 0));
             }
 }
+
+TEST_CASE("a setter may remove the text row during an Enter that a host sends itself") {
+    for (const bool combo : {false, true}) {
+        CAPTURE(combo);
+        Fixture f({PropertyValue(std::string("Ann"))});
+        PropertyDesc d = f.desc("name", PropertyType::String);
+        if (combo) d.meta.suggestions = {"Ann", "Cid"};
+        int sets = 0;
+        d.set = [&](std::size_t, const PropertyValue&) {
+            ++sets;
+            f.grid.remove();
+        };
+        f.show(d);
+        auto& tf = f.editor<wb::TextField>("name");
+        bool gone = false;
+        tf.destroyed.connect([&gone] { gone = true; });
+        tf.focus();
+        tf.selectAll();
+        f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"Bob"});
+        f.ctx.update(0);
+        tf.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}});
+        CHECK(gone);
+        CHECK(sets == 1);
+    }
+}
