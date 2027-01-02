@@ -62,6 +62,7 @@ The text looks as a `Label` with the widget's style looks: its font, size, weigh
 - Both return the text's box, so you can place something beside it.
 - Pass the same spec to `measureText` and it gives the size of that box. It has no box to take a width from, so set `options.maxWidth` when the text wraps or elides.
 - With several lines, each is aligned on its own.
+- Wrapped text keeps Korean words whole while `Context::setKeepKoreanWords` is on. Text that you lay out with the font provider itself has `TextOptions::keepKoreanWords` for that.
 - For text in several colours or fonts, or with images in it, add a `Label` child with `setRichText` instead.
 
 All three are public, so layout code can call them on any widget. To measure text that another widget draws, such as a grid's cells, resolve that style first. `resolveStyle` is `theme().resolve(...)` with the font scale applied:

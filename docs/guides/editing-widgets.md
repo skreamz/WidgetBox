@@ -9,7 +9,9 @@ WidgetBox has the widgets an inspector and a desktop tool edit values with, each
   - `TextField::setPassword`;
   - text input rules for `TextField` and `TextEdit` (a max length, character filters, validators) and read-only, an edit menu, keyboard kinds and Enter actions for `TextField` (`<widgetbox/input_filter.hpp>`, `<widgetbox/text_field.hpp>`);
   - `Checkbox::setIndeterminate` and `ProgressBar::setIndeterminate`;
-  - `Slider::setOrientation`;
+  - `Slider::setOrientation`, its edits and its spoken value;
+  - `TextField::committed`, a finished edit;
+  - entries the user can't pick in a `Dropdown`, a `ComboBox`, a `TabBar`, a list or a tree;
   - movable and resizable dialogs (`Dialog::setMovable`, `setResizable`);
   - message and input dialogs: `showMessage`, `askText`, `askNumber`, `askChoice` and `confirm` (`<widgetbox/dialog.hpp>`);
   - Button content alignment, a trailing icon, checkable buttons and `ButtonGroup` (`<widgetbox/widgets.hpp>`, `<widgetbox/button_group.hpp>`);
@@ -52,6 +54,22 @@ x.onEditBegun([&] { before = x.value(); })
  });
 ```
 
+A `Slider` reports its edits with the same names, and its value signal is `changed`:
+
+```cpp
+float before = 0;
+volume.onEditBegun([&] { before = volume.value(); })
+    .onEditEnded([&](bool committed) {
+        if (!committed || volume.value() == before) return;
+        history.push("Change Volume", [&, after = volume.value()] { volume.setValue(after); },
+                     [&, b = before] { volume.setValue(b); });
+    });
+```
+
+- A drag is one edit, from the press to the release. So is a press that changes nothing, so compare the values as above. Each key press or screen reader step that changes the value is an edit too.
+- Escape during a drag puts the old value back (`changed`, then `editEnded(false)`) and goes no further, so a dialog around the slider stays open. A gamepad's buttons don't do this.
+- A slider that is hidden or disabled during a drag keeps the value it reached and ends with `editEnded(true)`.
+
 Setters such as `setValue` and `setColor` emit nothing. They never open a session, so code that applies an undo does not record a new one.
 
 ## 2. NumberField and DragLabel
@@ -63,7 +81,7 @@ Its value is a `double` that is always finite and always inside `[minimum(), max
 - `setInteger(true)` rounds every value and limits the range to plus or minus 2^53.
 - `setStep(s)` snaps values to `minimum + k * s` (or to `k * s` when there is no minimum).
 - `setDecimals(n)` (default 3, at most 9) sets how many decimals are shown, with trailing zeros trimmed.
-- `setPrefix("X")` draws a short label inside the field.
+- `setPrefix("X")` draws a short label inside the field, and `setSuffix("px")` one at its end, such as a unit. They are not part of the text: the user can't select, copy or type over them, and `text()` leaves them out. A pasted "12 px" gives 12. Screen readers hear the suffix in the field's description.
 - `setMixed(true)` shows an empty field with an em dash placeholder, for several objects that hold different values.
 
 With a finite range, the part `fill` draws the value's fraction under the text, as Blender's sliders do.
@@ -151,8 +169,8 @@ So "type `pl`, Down, Enter" picks "Player" from the items above.
 **Commit rules.**
 
 - Enter with nothing highlighted, Tab-away and blur commit the typed text. `committed` is emitted only when the text changed since the last commit.
-- Text set from code (`setText`, `setCurrentIndex`) emits nothing and becomes the new baseline.
-- With `setCustomTextAllowed(false)`, committing text that is not an item (exact, case-sensitive) reverts to the last committed text and emits nothing.
+- Text set from code (`setText`, `setCurrentIndex`) emits nothing and becomes the new baseline. Only in a handler of the box's own `changed` or `rejected` is it part of the user's edit, as in any text field (section 5, "A finished edit").
+- With `setCustomTextAllowed(false)`, committing text that is not an enabled item (exact, case-sensitive) reverts to the last committed text and emits nothing.
 
 ## 4. Colours
 
@@ -206,6 +224,8 @@ A gamepad can open the popup and pick a swatch, but it cannot move the area's ma
 - **Password fields.** `TextField::setPassword(true)` shows one bullet per character and makes Copy and Cut copy nothing. A double click selects all. `text()` still returns the real text. The field asks the platform for a password keyboard (`TextInputKind::Password` in `textInputOptions()`), which on phones turns off the IME, autocorrect and suggestions.
 - **Indeterminate Checkbox.** `Checkbox::setIndeterminate(true)` draws the part `mixed`, a dash, for a boolean shared by objects that differ. Activating the box checks it.
 - **Indeterminate ProgressBar.** `ProgressBar::setIndeterminate(true)` sweeps a segment across the track. It repaints from a timer that runs only while the bar is shown.
+- **Text that wraps beside its box.** `setWrap(true)` on a `Checkbox`, `Radio` or `Switch` breaks a long text into lines, and the widget grows with them. The box stays beside the first line.
+- **Spoken slider values.** `Slider::setValueText(fn)` says what a screen reader hears in place of the number, such as "50 percent" or "Medium" ([accessibility guide](accessibility.md), section 4).
 - **Vertical Slider.** `Slider::setOrientation(wb::Orientation::Vertical)` puts the minimum at the bottom. Up and Down step the value.
 - **Movable and resizable dialogs.**
   - `Dialog::setMovable(true)` moves the card by its title.
@@ -306,6 +326,26 @@ music.onToggle([&](bool on) { prefs.music = on; audio.setMusic(on); });
 ```
 
 In the `widgetbox_editor_shell` example's inspector, Active is a Switch: a custom property-grid editor ([inspector guide](inspector.md), section 5).
+
+### Dropdown: typing, and entries the user can't pick
+
+**Typing.** A letter from A to Z or a digit goes to the next entry that starts with it. Several typed within a second count as one beginning, and the same letter again goes on to the next match. On a closed `Dropdown` with the focus it opens the list at the match. Nothing is chosen until Enter, so `changed` doesn't fire for every letter.
+
+A letter that no entry starts with leaves a closed `Dropdown` alone and goes on to your shortcuts. With Ctrl, Alt or the Super key it always does. Other letters, such as é or Ж, don't count, in lists and trees too.
+
+**Disabled entries.** One entry can be out of reach while the others work:
+
+```cpp
+size.setItemEnabled(2, false);  // a Dropdown or a ComboBox
+tabs.setTab(1, {.text = "Preview", .enabled = false});  // a TabBar
+```
+
+- It is drawn muted, and screen readers say that it is disabled. The user can't choose it, and keys and typing pass over it. A disabled tab can't be closed or dragged either, and its tooltip still shows: say there why it is off.
+- Your code can still select one, and one that is selected stays so when you disable it.
+- `setItems` enables every entry again. In a `TabView`, use `setPageInfo`. The tabs of a `DockSpace` are always enabled.
+- In a `ComboBox`, the name of a disabled item typed by the user is custom text. With `setCustomTextAllowed(false)` the field goes back to its last text.
+
+For rows of lists, trees and tables, see [Disabled rows](#disabled-rows).
 
 ### Dates and the Calendar
 
@@ -554,6 +594,22 @@ copy.onTriggered([&ctx] {
 - **Lists.** A list, table, tree or grid in `SelectionMode::Multi` takes SelectAll.
 - **Your own text widget** overrides `Widget::performEditAction` and `canPerformEditAction`. It also returns true from `acceptsTextInput()`, or describes itself with the role `TextField` or `TextEdit`. The search for the text stops at such a widget. At any other, an action that it can't do (Undo in a read-only text) goes on to what is around it.
 
+### A finished edit
+
+`changed` fires with every letter. `TextField::committed` fires once the user has finished, which is the time to save a setting or to make an undo entry:
+
+```cpp
+auto& title = form.add<wb::TextField>(document.title());
+title.onCommit([&](const std::string& text) { document.setTitle(text); });
+```
+
+- It fires on Enter, before `submitted`, or once the focus has left the field. The text must differ from the one at the last commit or `setText`, so an edit that the user took back commits nothing, and Enter and then Tab commit once.
+- An open edit menu doesn't count as leaving the field.
+- After `setText`, a later commit compares with that text. In a handler of the field's own `changed` or `rejected` it is different: there `setText` is part of the user's edit, so a handler that tidies what is typed still gets its commit, with the tidied text. (In `rejected` that holds while the field has an edit that isn't committed yet.)
+- `paste()` and the other edit commands commit too when the field doesn't have the focus, and so does a text that a screen reader sets.
+- A handler may remove the field. `submitted` then doesn't follow.
+- A `NumberField` emits it for typed entries only, after `editEnded`. Use `editEnded` to hear of every change. In a `DateField` use `dateChanged`: the `committed` of its text field has the text as typed, which may be no date. A `ComboBox` has a few rules of its own (section 3).
+
 ### Keyboard kinds and Enter
 
 On a phone the keyboard follows the focused field's hints. Password wins over all of them.
@@ -576,6 +632,8 @@ email.setInputKind(wb::TextInputKind::Email).setReturnAction(wb::ReturnAction::N
 auto& chat = hud.add<wb::TextField>();
 chat.setMaxLength(120).setReturnKey(wb::ReturnKey::Send).setReturnAction(wb::ReturnAction::Done);
 ```
+
+A `TextEdit` has `setInputKind`, `setCapitalization`, `setAutocorrect` and `setReturnKey` too. It has no password mode, so the kind `Password` is ignored, and no return action: `setEnterSubmits(true)` makes Enter send ([TextEdit guide](text-edit.md), section 3).
 
 How each kind reaches Android through SDL is in [WidgetBox on phones](mobile.md) (Keyboard kinds on Android).
 
@@ -658,6 +716,28 @@ reading that parent's children.
 
 Code that mirrors a `ListModel` by its signals must handle `rowsMoved` too: `StringListModel`
 emits it only from `move` and `moveRows`, but other models may emit it at any time.
+
+### Disabled rows
+
+A row can be out of the user's reach while the others work. `StringListModel` takes its index, `TreeStore` its key:
+
+```cpp
+names->setEnabled(3, false);
+```
+
+A model of your own answers for its rows:
+
+```cpp
+bool enabled(std::size_t row) const override { return !locked(row); }
+```
+
+- The row is drawn muted, and screen readers say that it is disabled. The user can't select, activate, edit or drag it, nor drop onto it. The arrow keys, typing, Shift ranges and Select All leave it out. Its tooltip and the view's context menu still work.
+- Your code can still select one, and a row that is selected or current when it is disabled stays so. So a command of yours, such as Delete, should ask `itemEnabled(index)` first.
+- A disabled tree item still opens and closes, and its children stay enabled.
+- When an answer changes, emit `rowsChanged` (a tree: `itemChanged`). The two ready-made models do it themselves.
+- Keep `enabled` quick: Select All asks it for every row. Update your data before you emit `rowsRemoved`, because the view may ask from within that signal.
+- `setRows` of a `StringListModel` enables every row again.
+- A view that you derive from `ItemView` itself overrides `keyEnabled`, and `canEditItem` answers false for a disabled row. The built-in views do both.
 
 ### Editing rows and cells in place
 

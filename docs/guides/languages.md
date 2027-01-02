@@ -229,9 +229,48 @@ The direction orders the words of a line and puts an ellipsis at its end, which 
 
 **The cursor.** Left and Right go the way the arrow points. Home, End, Backspace and Delete go by the order of the text, so Backspace removes what was typed before the cursor, whichever side that is on. Where Hebrew meets English, one place in the text is two places on the screen. The cursor stands at the one beside the letter it came from, and typing goes on there. A selection over such a place shows as more than one box, though it is one piece of text.
 
+### Sums, scores and phone numbers
+
+In an Arabic or Hebrew sentence a number keeps its digits in order, but a sign such as `+` or `-` has no direction of its own. It follows the sentence, and the numbers around it trade places. After an Arabic word:
+
+| You write | The reader sees |
+|---|---|
+| `+2` | `2+` |
+| `3 - 1 = 2` | `2 = 1 - 3` |
+| `555-0123` | `0123-555` |
+
+`keepLeftToRight` keeps such a piece as you wrote it. It returns the text between two invisible marks:
+
+```cpp
+result.setText("النتيجة " + wb::keepLeftToRight("3 - 1 = 2"));
+```
+
+Each line of a longer text gets its own pair of marks. English text around the piece doesn't change, so you can use it in every language.
+
+**When you don't need it:**
+
+- A number alone, also one such as `1,234.50` or `12:30`.
+- A label or a field with nothing but a sum or a phone number. Without a letter in it, a text reads from left to right.
+- A text that stands alone but may begin with a Hebrew or Arabic letter, such as a file path. `setTextDirection(wb::TextDirection::LeftToRight)` is enough there (see "Direction" above), and leaves the text as it is.
+
+**What it doesn't do:**
+
+- **It is for text that is shown, not for the text of a field,** nor for text that you read back or compare later. The marks are characters: Backspace deletes them one by one, a max length counts them, and a copy has them.
+- **A Hebrew or Arabic letter in the piece** still takes the numbers and signs after it along to its left, as in `א + 2 = 5`. `setTextDirection` doesn't change that either.
+- **Arabic digits with a sign between them** (٣ - ١) still follow each other from the right, as Arabic writes them. Persian digits (۳ - ۱) keep your order.
+- **A tab** still goes the way the sentence reads. For columns made with tabs, set the direction of the widget.
+
 ### Where lines break
 
 Wrapped text breaks by Unicode's rules: after spaces, hyphens and slashes, and between Chinese, Japanese and Korean characters, but never before a full stop or a closing bracket. You need to do nothing for that.
+
+**Korean** has spaces between words, but by these rules a line also breaks inside a word. To keep the words whole:
+
+```cpp
+context.setKeepKoreanWords(true);
+```
+
+A line then breaks only where a space or a sign allows it, so an ending also stays with the English name or the number before it. A word longer than the line is still cut. Chinese and Japanese don't change. It is one setting for the whole app, off by default, and every label, rich text and text editor follows it.
 
 **Thai, Lao, Khmer and Burmese** are written without spaces between words, and finding the words takes a dictionary. WidgetBox has none: without one, their lines break between any two characters, though a vowel stays with its consonant. If your app has a dictionary, give it to the Context:
 

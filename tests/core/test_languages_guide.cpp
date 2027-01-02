@@ -432,6 +432,66 @@ TEST_CASE("the languages guide's rules for emoji") {
 }
 #endif
 
+TEST_CASE("the languages guide keeps sums and phone numbers from left to right") {
+    Fixture f;
+    wb::Context& context = f.context;
+    auto& result = f.page.add<wb::Label>("");
+    const std::string word = "\u0627\u0644\u0646\u062A\u064A\u062C\u0629 ";
+    // The ASCII characters of the label from left to right as it shows them, blanks at the ends aside.
+    const auto shown = [&] {
+        const std::string& text = result.text();
+        const wb::GlyphRun run = context.fonts().shapeFor(text, {}, 14, 1, {.direction = result.textDirection()});
+        std::vector<std::pair<float, char>> at;
+        for (std::size_t i = 0; i < run.dst.size(); ++i)
+            if (const char c = text[run.clusters[i]]; c > ' ' && c <= '~') at.emplace_back(run.dst[i].x, c);
+        std::sort(at.begin(), at.end());
+        std::string out;
+        for (const auto& [x, c] : at) out += c;
+        return out;
+    };
+    const auto shows = [&](const std::string& text) {
+        result.setText(text);
+        return shown();
+    };
+
+    result.setText("\u0627\u0644\u0646\u062A\u064A\u062C\u0629 " + wb::keepLeftToRight("3 - 1 = 2"));
+
+    CHECK(shown() == "3-1=2");
+    // The guide's table.
+    CHECK(shows(word + "+2") == "2+");
+    CHECK(shows(word + "3 - 1 = 2") == "2=1-3");
+    CHECK(shows(word + "555-0123") == "0123-555");
+    for (const char* piece : {"+2", "555-0123"}) CHECK(shows(word + wb::keepLeftToRight(piece)) == piece);
+    // What needs no marks: a number alone, and a label without a letter.
+    for (const char* number : {"1,234.50", "12:30"}) CHECK(shows(word + number) == number);
+    for (const char* alone : {"+2", "3-1=2", "555-0123"}) CHECK(shows(alone) == alone);
+    // Two lines have a pair of marks each, and English text shows as without them.
+    CHECK(wb::keepLeftToRight("1 - 2\n3 - 4") == "\u2066" "1 - 2" "\u2069\n\u2066" "3 - 4" "\u2069");
+    CHECK(shows("Score: " + wb::keepLeftToRight("2 - 1")) == "Score:2-1");
+    // A Hebrew letter in the piece takes what follows along, whatever is done.
+    CHECK(shows(wb::keepLeftToRight("\u05D0 + 2 = 5")) == "5=2+");
+    result.setTextDirection(wb::TextDirection::LeftToRight);
+    CHECK(shows("\u05D0 + 2 = 5") == "5=2+");
+}
+
+TEST_CASE("the languages guide keeps Korean words whole") {
+    Fixture f;
+    wb::Context& context = f.context;
+    auto& label = f.page.add<wb::Label>("\uD55C\uAD6D\uC5B4 \uBB38\uC7A5 Seoul\uC740");  // three words
+    label.setWrap(true);
+    // As narrow as the longest piece that no line may break.
+    const auto widest = [&] { return label.measure({0, 1000}).w; };
+    const float letters = widest();
+
+    context.setKeepKoreanWords(true);
+
+    const float words = widest();
+    label.setText("Seoul");
+    const float name = widest();
+    CHECK(letters == doctest::Approx(name));
+    CHECK(words > name);  // the ending stays with the name
+}
+
 TEST_CASE("the languages guide breaks Thai lines at words") {
     // A dictionary that knows the first word of "hello, world", 18 bytes long.
     struct {
@@ -616,5 +676,5 @@ TEST_CASE("the languages guide's code is the code compiled here") {
         CHECK((code.find("\n" + block) != std::string::npos ||
                code.find("\n" + indented(block, 4)) != std::string::npos));
     }
-    CHECK(blocks.size() == 20);
+    CHECK(blocks.size() == 22);
 }
