@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 
+#include "access_tree_builder.hpp"
 #include "mirror.hpp"
 #include "own_text.hpp"
 #include "skin_paint.hpp"
@@ -60,6 +61,13 @@ char typedChar(const Event& e) {
     return k ? detail::typeAheadChar(*k) : char{0};
 }
 
+// Home, End, PageUp and PageDown.
+bool isJump(const Event& e) {
+    auto* k = std::get_if<KeyEvent>(&e);
+    return k && k->down &&
+           (k->key == Key::Home || k->key == Key::End || k->key == Key::PageUp || k->key == Key::PageDown);
+}
+
 // Whether the keys may put focus on a list's entry.
 bool takesKeys(const Widget& item) { return item.visible() && item.enabled() && item.isFocusable(); }
 
@@ -88,7 +96,15 @@ public:
             if (Dropdown* d = dropdownOf(*this)) d->close();
             return false;
         }
-        return ScrollArea::handleEvent(e) || verticalStep(e) != 0 || typedChar(e) != 0;
+        return ScrollArea::handleEvent(e) || verticalStep(e) != 0 || isJump(e) || typedChar(e) != 0;
+    }
+
+protected:
+    // Named as the Dropdown while it can take the focus, as the popup always is.
+    void describeAccessibility(AccessInfo& out) const override {
+        ScrollArea::describeAccessibility(out);
+        if (!out.name.empty() || !isFocusable()) return;
+        if (const Dropdown* d = dropdownOf(*this)) AccessTreeBuilder::nameInto(*d, out.name);
     }
 };
 
@@ -115,7 +131,7 @@ public:
     // In the list:
     // - Up/Down and the D-pad move focus to the previous or next item; Home/End to the first or
     //   last; PageUp/PageDown by a viewport of items. Hidden and disabled items are skipped. All
-    //   are consumed, also at the ends.
+    //   are consumed, also at the ends, where they show this item again when it was scrolled away.
     // - Letters and digits are type-ahead (Dropdown::typeAhead), consumed also without a match.
     // - Tab, Left/Right and D-pad left/right close the list (focus returns to the Dropdown) and
     //   are not consumed, so the built-in navigation moves on from the Dropdown.
@@ -138,7 +154,11 @@ public:
         int i = 0;
         while (i < n && kids[static_cast<std::size_t>(i)].get() != this) ++i;
         const int target = std::clamp(step != 0 ? i + step : i + *jump, 0, n - 1);
-        if (target == i) return true;
+        const auto stay = [this] {
+            if (hasFocus()) detail::scrollIntoViewInstant(*this);
+            return true;
+        };
+        if (target == i) return stay();
         // Hidden and disabled items are skipped: the first available item at or past the
         // target (moving away from this one), else the available one nearest before it.
         auto available = [&](int k) { return takesKeys(*kids[static_cast<std::size_t>(k)]); };
@@ -148,7 +168,7 @@ public:
             if (available(k)) pick = k;
         for (int k = target - dir; k != i && pick < 0; k -= dir)
             if (available(k)) pick = k;
-        if (pick < 0) return true;
+        if (pick < 0) return stay();
         Widget* next = kids[static_cast<std::size_t>(pick)].get();
         next->focus();  // focus handlers are user code: read nothing from kids after this
         if (next->hasFocus()) detail::scrollIntoViewInstant(*next);

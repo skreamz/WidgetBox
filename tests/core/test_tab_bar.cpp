@@ -1355,3 +1355,47 @@ TEST_CASE("a TabView's keys and shoulders pass over disabled pages") {
     f.ctx.update(0);
     CHECK(view.page(1)->visible());
 }
+
+TEST_CASE("a dragStarting handler that disables the tab stops a finger's drag too") {
+    for (const bool data : {true, false}) {
+        CAPTURE(data);
+        Fixture f;
+        fourTabs(f, {});
+        f.bar.setDragOutEnabled(true);
+        f.bar.onDragStarting([&](std::size_t i, wb::DragData& d, wb::DragOptions&) {
+            f.drags.push_back(i);
+            if (data) d.setText("test/tab", "x");
+            setTabEnabled(f.bar, i, false);
+        });
+        const wb::Vec2 p = centre(f.bar.tabRect(0)), to = centre(f.bar.tabRect(2));
+        const wb::Rect place = f.bar.tabRect(0);
+        down(f.ctx, f.win, p, 0, PointerType::Touch, 7);
+        f.ctx.update(0.6);
+        move(f.ctx, f.win, to, PointerType::Touch, 7);
+        CHECK(f.drags == std::vector<std::size_t>{0});
+        CHECK_FALSE(f.ctx.dragActive());
+        move(f.ctx, f.win, {to.x + 5, to.y}, PointerType::Touch, 7);
+        CHECK(f.bar.tabRect(0).x == doctest::Approx(place.x));
+        up(f.ctx, f.win, {to.x + 5, to.y}, 0, PointerType::Touch, 7);
+        CHECK(f.moved.empty());
+        CHECK(order(f.bar) == "abcd");
+        CHECK(f.drags.size() == 1);
+    }
+}
+
+TEST_CASE("a layout without a current tab leaves no scroll to one for later") {
+    Fixture f;
+    f.many();
+    for (std::size_t i = 0; i < 30; ++i) setTabEnabled(f.bar, i, false);
+    f.bar.removeTab(0);
+    f.ctx.update(0);
+    REQUIRE_FALSE(f.bar.current());
+    f.bar.setCurrent(0);
+    f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{centre(f.bar.stripRect()), {0, -5}});
+    f.ctx.update(0);
+    const float at = f.bar.scrollOffset();
+    REQUIRE(at > wb::TabBar::kMinTabWidth);
+    setTabEnabled(f.bar, 3, true);  // lays the tabs out again
+    f.ctx.update(0);
+    CHECK(f.bar.scrollOffset() == doctest::Approx(at));
+}

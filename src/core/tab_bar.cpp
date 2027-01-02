@@ -7,6 +7,7 @@
 #include <numeric>
 #include <optional>
 #include <type_traits>
+#include <utility>
 
 #include "icon_paint.hpp"
 #include "mirror.hpp"
@@ -321,10 +322,7 @@ void TabBar::layoutTabs() {
         }
     }
     placeTabs();
-    if (revealPending_ && current_) {
-        revealPending_ = false;
-        revealTab(*current_);
-    }
+    if (std::exchange(revealPending_, false) && current_) revealTab(*current_);
     clampScroll();
 }
 
@@ -567,6 +565,10 @@ bool TabBar::tryDragOut(const PointerEvent& p) {
     if (gone(win)) return true;
     // A handler that removed the tab (or ended the press) leaves nothing to drag.
     if (!press_ || press_->tab != pressed || press_->type != p.type || press_->id != p.pointerId) return true;
+    if (!tabEnabled(pressed)) {  // disabled by the handler: setTab keeps a finger's press
+        cancelPress();
+        return true;
+    }
     if (data.formats().empty()) return false;
     cancelPress();  // the tab returns to its place; the drag owns the pointer from here
     // The drag's tab, until its end (setTab). The end is not told once this bar is gone.

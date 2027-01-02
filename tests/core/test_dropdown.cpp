@@ -1113,3 +1113,51 @@ TEST_CASE("a blurred handler may remove the Dropdown while setItemEnabled moves 
     CHECK(f.col.children().empty());
     CHECK(popups(f.win).empty());
 }
+
+TEST_CASE("Down and Up at a Dropdown list's ends show the focused entry again") {
+    for (const bool last : {true, false}) {
+        CAPTURE(last);
+        Fixture f(names(50));
+        const int i = last ? 49 : 0;
+        f.dd.setSelected(static_cast<std::size_t>(i));
+        f.dd.focus();
+        key(f.ctx, f.win, wb::Key::Enter);
+        f.ctx.update(0);
+        wb::ScrollArea* sa = listOf(f.win);
+        REQUIRE(sa);
+        const auto inView = [&] {
+            const wb::Rect r = f.item(i).bounds(), b = sa->bounds();
+            return r.y >= b.y - 0.01f && bottom(r) <= bottom(b) + 0.01f;
+        };
+        REQUIRE(f.item(i).hasFocus());
+        REQUIRE(inView());
+        for (const bool jump : {false, true}) {
+            wheel(f.ctx, f.win, sa->bounds().center(), {0, last ? 5.f : -5.f});
+            REQUIRE_FALSE(inView());
+            if (jump) key(f.ctx, f.win, last ? wb::Key::End : wb::Key::Home);
+            else key(f.ctx, f.win, last ? wb::Key::Down : wb::Key::Up);
+            f.ctx.update(0);
+            CHECK(f.item(i).hasFocus());
+            CHECK(inView());
+        }
+    }
+}
+
+TEST_CASE("a Dropdown list without an enabled entry uses up the keys an entry does") {
+    Fixture f({"alpha", "beta"});
+    f.dd.setItemEnabled(0, false).setItemEnabled(1, false);
+    int fired = 0;
+    for (const wb::Key k : {wb::Key::Home, wb::Key::End, wb::Key::PageUp, wb::Key::PageDown})
+        f.ctx.commands()
+            .add("k" + std::to_string(static_cast<int>(k)), "K", wb::Shortcut{.key = k})
+            .triggered.connect([&] { ++fired; });
+    f.dd.focus();
+    key(f.ctx, f.win, wb::Key::Enter);
+    REQUIRE(listOf(f.win)->hasFocus());
+    for (const wb::Key k : {wb::Key::Home, wb::Key::End, wb::Key::PageUp, wb::Key::PageDown}) key(f.ctx, f.win, k);
+    CHECK(fired == 0);
+    CHECK(listOf(f.win)->hasFocus());
+    key(f.ctx, f.win, wb::Key::Escape);
+    key(f.ctx, f.win, wb::Key::Home);  // the shortcut works
+    CHECK(fired == 1);
+}

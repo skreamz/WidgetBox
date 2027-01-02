@@ -28,7 +28,7 @@ class TabView;
 
 /// One tab of a TabBar: its text, an optional icon (drawn before the text, tinted with the tab's
 /// foreground when monochrome), whether it shows a close button, its tooltip, and whether the user can
-/// use it (TabBar, "Disabled tabs").
+/// use it (TabBar, "Disabled tabs"). A DockSpace makes the tabs of its panels itself, always enabled.
 struct TabInfo {
     std::string text;
     std::optional<Icon> icon{};

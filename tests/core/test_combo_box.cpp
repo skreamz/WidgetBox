@@ -967,3 +967,32 @@ TEST_CASE("the tooltip of a disabled ComboBox row still shows") {
     for (wb::Popup* p : popups(f.win)) shown = shown || (p->typeName() == "Tooltip" && p->isOpen());
     CHECK(shown);
 }
+
+TEST_CASE("Down and Up at a ComboBox's ends show the highlighted row again") {
+    std::vector<std::string> many;
+    for (int i = 0; i < 30; ++i) many.push_back("item " + std::to_string(i));
+    for (const bool last : {true, false}) {
+        CAPTURE(last);
+        Fixture f(many);
+        const std::size_t row = last ? 29 : 0;
+        f.cb.setCurrentIndex(row);
+        f.focusField();
+        f.key(Key::Down);
+        f.ctx.update(0);
+        wb::ListView* l = listOf(f.win);
+        REQUIRE(l);
+        const auto inView = [&] {
+            const wb::Rect r = l->itemRect(row), b = l->bounds();
+            return r.y >= b.y - 0.01f && r.y + r.h <= b.y + b.h + 0.01f;
+        };
+        REQUIRE(f.cb.highlighted() == row);
+        REQUIRE(inView());
+        f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{l->bounds().center(), {0, last ? 5.f : -5.f}});
+        f.ctx.update(0);
+        REQUIRE_FALSE(inView());
+        f.key(last ? Key::Down : Key::Up);
+        f.ctx.update(0);
+        CHECK(f.cb.highlighted() == row);
+        CHECK(inView());
+    }
+}

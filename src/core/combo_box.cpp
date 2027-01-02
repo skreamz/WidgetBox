@@ -83,10 +83,17 @@ protected:
         ListView::describeAccessibilityRow(index, out);
         if (rowEnabled(index)) return;
         out.states.disabled = true;
+        out.states.focused = false;  // the view's current row stays behind when nothing is highlighted
         out.actions = {};
     }
     bool performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& args) override {
-        return rowEnabled(index) && ListView::performAccessibilityRowAction(index, action, args);
+        if (!rowEnabled(index)) return false;
+        if (action != AccessAction::Activate) return ListView::performAccessibilityRowAction(index, action, args);
+        // As a click; the view's own way would only emit activated.
+        ComboBox* const c = owner();
+        if (!enabled() || !c || c->readOnly()) return false;
+        c->chooseRow(index);  // last: user code
+        return true;
     }
     bool handleItemPress(std::size_t index, const PointerEvent& e) override {
         if (e.type == PointerType::Touch) {  // a tap's release
@@ -319,7 +326,8 @@ void ComboBox::moveHighlight(bool down) {
     if (shown_.empty()) return;
     const std::optional<std::size_t> cur = highlightedRow();
     const std::size_t none = down ? 0 : shown_.size() - 1;
-    const std::optional<std::size_t> to = enabledRow(!cur ? none : down ? *cur + 1 : *cur - 1, down);
+    std::optional<std::size_t> to = enabledRow(!cur ? none : down ? *cur + 1 : *cur - 1, down);
+    if (!to) to = cur;  // at the end: shows the row again when it was scrolled away
     if (to) highlightRow(*to);
 }
 
