@@ -49,7 +49,8 @@ class Context;
 /// the column (a move into a partial last row that has no cell in that column goes to the last
 /// cell; at the first or last row they stay); Home/End go to the first and last cell; the
 /// gamepad D-pad moves as the arrows. Every other key as ItemView. Past a disabled cell (ItemView,
-/// "Disabled rows") the row keys go on in its column, and to the nearest cell when that has none.
+/// "Disabled rows") the row keys go on in its column, and to the nearest cell when that has none, or
+/// when the last row has no cell in the column.
 ///
 /// Marquee (rubber-band) selection, only in SelectionMode::Multi (in the other modes a press on
 /// empty space does what it does in any item view: nothing): a mouse or pen primary-button press

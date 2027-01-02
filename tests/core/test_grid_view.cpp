@@ -673,3 +673,44 @@ TEST_CASE("a marquee and a press leave disabled cells out") {
     f.ptr(PointerAction::Up, {r.x + 20, r.y + 160});
     CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{0, 2, 4, 5});
 }
+
+TEST_CASE("row keys in a grid whose last row is partial and ends in a disabled cell") {
+    // 0 1 2 / 3 4 5 / 6 7 8 / 9 10 (right to left each row the other way round)
+    for (const bool mirrored : {false, true}) {
+        CAPTURE(mirrored);
+        Fixture f(0);
+        if (mirrored) f.win.root().setLayoutDirection(wb::LayoutDirection::RightToLeft);
+        auto cells = std::make_shared<OffCells>(11, std::vector<std::size_t>{10});
+        f.grid.setModel(cells);
+        f.ctx.update(0);
+        REQUIRE(f.grid.columns() == 3);
+        f.grid.focus();
+        const auto cur = [&] { return f.grid.currentIndex().value_or(99); };
+        for (const wb::Key down : {wb::Key::Down, wb::Key::PageDown}) {
+            f.grid.setCurrent(8);
+            f.key(down);
+            CHECK(cur() == 9);
+            f.key(down);  // the last row: stays
+            CHECK(cur() == 9);
+        }
+        f.key(wb::Key::Up);
+        CHECK(cur() == 6);
+        f.grid.setCurrent(9);
+        f.key(wb::Key::PageUp);
+        CHECK(cur() % 3 == 0);
+        CHECK(cur() < 9);
+        // From the cell above the disabled one: its column has no other, so it stays.
+        f.grid.setCurrent(7);
+        f.key(wb::Key::Down);
+        CHECK(cur() == 7);
+        // No enabled cell in the last row.
+        cells->off = {9, 10};
+        cells->rowsChanged.emit(9, 2);
+        f.ctx.update(0);
+        for (const wb::Key down : {wb::Key::Down, wb::Key::PageDown}) {
+            f.grid.setCurrent(8);
+            f.key(down);
+            CHECK(cur() == 8);
+        }
+    }
+}

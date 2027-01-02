@@ -54,8 +54,8 @@ namespace wb {
 /// Model changes: children inserted under a shown, expanded parent are spliced in place (with
 /// their remembered expansion); under a collapsed one only its arrow updates. Removed shown
 /// items leave the rows, the selection and the expansion set (a removed current row moves to
-/// the row now at its index, as in a list); the ids of removed items that were not shown are not
-/// known to the view. When the model answers TreeModel::hasItem, the view finds them: once per
+/// the row now at its index, past disabled ones, as in a list); the ids of removed items that were
+/// not shown are not known to the view. When the model answers TreeModel::hasItem, the view finds them: once per
 /// update, from afterLayout() after a childrenRemoved (and after a reset), it drops every key the
 /// model no longer has from its expansion set and its selection, shown or not (selectionChanged
 /// once when the selection changed), and a running drag of its rows drops them from

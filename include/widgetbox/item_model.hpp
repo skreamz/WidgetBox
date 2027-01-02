@@ -55,7 +55,9 @@ public:
     /// Whether the user can select, activate, edit and drag this row (default true); ItemView, "Disabled
     /// rows", says what a view does with one that is disabled. Emit rowsChanged when an answer changes.
     /// It should only answer: views ask it when they show a row and when the user does something with
-    /// one, and for every row in Select All, so it has to be cheap.
+    /// one, and for every row of the range in Select All and in each Shift+click or Shift+arrow, so it
+    /// has to be cheap. A view that lost its current row asks from within rowsRemoved: answer for the
+    /// rows as they are after the change.
     virtual bool enabled(std::size_t row) const;
 
     Signal<std::size_t, std::size_t> rowsInserted;  ///< first, count

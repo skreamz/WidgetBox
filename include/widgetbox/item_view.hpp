@@ -368,9 +368,9 @@ enum class RowSizing : std::uint8_t {
 /// - Model changes: list keys (keysShiftWithRows) shift with inserts and removes, as do the
 ///   current row and the anchor; removed keys leave the selection (stable keys: the removed rows'
 ///   keys a subclass passes). A removed current row moves to the row now at its index, else the
-///   last row (a tree's collapse moves it to the collapsed item). A reset clears the selection and
-///   the current row. A reorder (itemsReordered: a sort, a tree move) keeps the selection and
-///   finds the current row, the anchor and a pending press again by their keys, so they stay on
+///   last row, and past disabled ones ("Disabled rows"); a tree's collapse moves it to the collapsed
+///   item. A reset clears the selection and the current row. A reorder (itemsReordered: a sort, a
+///   tree move) keeps the selection and finds the current row, the anchor and a pending press again by their keys, so they stay on
 ///   the same data; it emits currentChanged only when the current key changed. Rows a list's
 ///   model moves (ListModel::rowsMoved) keep all of these too; their keys change with their
 ///   places, so both signals can follow.
@@ -389,7 +389,11 @@ enum class RowSizing : std::uint8_t {
 /// Disabled rows (ListModel::enabled, TreeModel::enabled; StringListModel and TreeStore have
 /// setEnabled): drawn with WidgetState::Disabled, a delegate's widgets with them, and told to screen
 /// readers. Only the user is barred: app code may still select one or make it current, and one that is
-/// selected or current when it is disabled stays so.
+/// selected or current when it is disabled stays so. An app's own command for the current row or the
+/// selection (a Delete key) should ask itemEnabled first.
+/// - When the current row is removed, the nearest enabled row past it becomes current, else the nearest
+///   before it, else, with none enabled, the row that took its place. Closing a tree item over the
+///   current row, or moving that row into a closed one, makes the closed item current, disabled or not.
 /// - The user cannot select, toggle, activate, edit or drag one, nor drop onto it (between rows still
 ///   works). A click on one focuses the view and changes nothing else; a secondary press or a touch hold
 ///   opens the context menu as on the space below the rows. Its tooltip shows, and the wheel, a pan and
@@ -403,8 +407,10 @@ enum class RowSizing : std::uint8_t {
 ///   update cancels an edit open in it, and a running drag that carries it. A focus inside its delegate's
 ///   content goes to the view. An open context menu stays.
 /// - The model is asked when a row is shown, when it says that the row changed (rowsChanged,
-///   itemChanged), and when the user does something with one: for Select All, a Shift range and a search
-///   past disabled rows once per row, never for scrolling over rows that are shown already.
+///   itemChanged), and when the user does something with one: for Select All, a Shift range (each key
+///   that extends it) and a search past disabled rows once per row, never for scrolling over rows that
+///   are shown already. When the current row is removed it is asked from within the model's signal
+///   (rowsRemoved; childrenRemoved or childMoved), and has to answer for the rows as they are then.
 ///
 /// Drag and drop (drag_drop.hpp; both off by default).
 /// - Source (setDragEnabled): a mouse or pen primary press on a selected row (selected before
@@ -932,7 +938,8 @@ protected:
     void itemsRemoved(std::size_t first, std::size_t n);
     /// For stable-id keys (a tree): as above, and the removed rows' keys `removedKeys` leave the
     /// selection (one selectionChanged with the current-row move). A removed current row moves
-    /// to `currentTo` when given (an index after the removal: a collapsed parent), else as above.
+    /// to `currentTo` when given (an index after the removal: a collapsed parent), disabled or not,
+    /// else as above: to the nearest enabled row (user code: keyEnabled).
     void itemsRemoved(std::size_t first, std::size_t n, std::span<const ItemKey> removedKeys,
                       std::optional<std::size_t> currentTo = std::nullopt);
     void itemsChanged(std::size_t first, std::size_t n);
@@ -946,7 +953,8 @@ protected:
     /// Applies to the selection, the recorded current, anchor, press and reveal keys and the bound
     /// items' keys. Books only: the following itemsInserted, itemsRemoved or itemsReordered
     /// announces (at most one selectionChanged and one currentChanged); a dropped current key
-    /// moves the current row as a removal does (to the row now at its old index, clamped).
+    /// moves the current row as a removal does (from the row now at its old index, clamped, to the
+    /// nearest enabled one).
     void shiftKeys(ItemKey first, std::int64_t delta);
     /// Books a move of the keys themselves (keys that are model rows): the keys
     /// [first, first + count) become [to, to + count), `to` counted after they left, and the
@@ -1473,6 +1481,9 @@ private:
     /// Under an AnnounceHold it only notes both flags. After the signals, an edit whose row went
     /// ends (user code).
     void announce(bool selectionChanged_, bool currentMoved = false);
+    /// For announce(), after a removal took the current row: moves it to the nearest enabled row at or
+    /// past its place, else before it, else leaves it (user code: the model).
+    void leaveDisabled();
     /// announce's signals.
     void emitChanges(bool selChanged, bool currentMoved);
     /// Whether user code removed the view (or took it out of its window) since `win`.
@@ -1515,6 +1526,9 @@ private:
     std::optional<ItemKey> announcedCurrent_;  ///< the key currentChanged last reported
     int holds_ = 0;  ///< the live AnnounceHolds, and what they keep back
     bool heldSelChanged_ = false, heldCurrentMoved_ = false;
+    /// The current row, or the anchor, was removed and stands at the row that took its place: the next
+    /// announce() that knows the model's rows moves it on to an enabled one (leaveDisabled).
+    bool curLost_ = false, anchorLost_ = false;
     bool focusWithin_ = false;
     /// A plain press on a row of a multi-row selection, applied at its release.
     struct PendingPress {

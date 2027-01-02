@@ -798,3 +798,45 @@ TEST_CASE("an edit in a sorted table ends when its row is disabled, and a cell's
     REQUIRE_FALSE(row->children().empty());
     CHECK_FALSE(row->children().front()->enabled());
 }
+
+TEST_CASE("a sorted table adds a range without its disabled row, and a removed current row goes to an enabled one") {
+    wb::Context ctx;
+    ctx.setAppleModifiers(false);
+    wb::Window& win = ctx.createWindow({.size{400, 300}});
+    TableView& table = win.root().add<TableView>();
+    // Shown: a(1) b(3) c(0) d(2) e(5) f(4)
+    auto model = std::make_shared<wb::StringListModel>(std::vector<std::string>{"c", "a", "d", "b", "f", "e"});
+    table.setColumns({col("Name", 100)});
+    table.setModel(model);
+    table.setSelectionMode(wb::SelectionMode::Multi);
+    table.setSort(0, wb::SortOrder::Ascending);
+    model->setEnabled(2, false);  // "d"
+    ctx.update(0);
+    const auto texts = [&] {
+        std::string s;
+        for (std::size_t i = 0; i < table.body().count(); ++i)
+            if (const wb::ItemKey k = *table.body().keyOfIndex(i); table.body().isSelected(k))
+                s += model->at(static_cast<std::size_t>(k));
+        return s;
+    };
+    const auto click = [&](std::size_t i, wb::Modifiers m) {
+        const wb::Rect r = table.body().itemRect(i);
+        wb::PointerEvent e{PointerAction::Down, PointerType::Mouse, {r.x + 20, r.y + r.h / 2}, 0, 0, 1, m};
+        ctx.queueEvent(win.id(), e);
+        e.action = PointerAction::Up;
+        ctx.queueEvent(win.id(), e);
+        ctx.update(0);
+    };
+    click(0, {});
+    click(2, {.ctrl = true});
+    click(5, {.shift = true, .ctrl = true});
+    CHECK(texts() == "acef");
+    // "c" goes: "d" took its place and is disabled.
+    table.body().setCurrent(0);
+    std::vector<std::optional<wb::ItemKey>> told;
+    table.body().onCurrentChanged([&](std::optional<wb::ItemKey> k) { told.push_back(k); });
+    model->remove(0);
+    REQUIRE(table.body().current());
+    CHECK(model->at(static_cast<std::size_t>(*table.body().current())) == "e");
+    CHECK(told.size() == 1);
+}

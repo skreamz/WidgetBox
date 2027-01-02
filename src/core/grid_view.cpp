@@ -400,7 +400,9 @@ bool GridView::handleItemKey(const KeyEvent& k) {
     case Key::PageDown: to = cur ? byRows(true, page) : 0; forward = rows = true; break;
     default: return false;
     }
-    to = nearestEnabled(*to, forward, rows && cur ? cols : 1);  // user code
+    // On in the column, unless the partial last row has no cell there and another stands in for it.
+    const bool column = rows && cur && *to % cols == col;
+    to = nearestEnabled(*to, forward, column ? cols : 1);  // user code
     if (to) moveCurrent(*to, m.shift, m.primary, k.key == Key::PageUp || k.key == Key::PageDown);
     return true;
 }

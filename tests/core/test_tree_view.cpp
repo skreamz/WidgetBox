@@ -1884,3 +1884,20 @@ TEST_CASE("Select All and a Shift range in a tree leave disabled items out") {
     CHECK(f.tree.selection().count() == 2);
     CHECK_FALSE(f.tree.isSelected(f.A2));
 }
+
+TEST_CASE("a removed current item goes to an enabled one, a closed item takes it disabled or not") {
+    Fixture f;
+    f.tree.expand(f.A);
+    f.store->setEnabled(f.A, false);
+    f.store->setEnabled(f.A2, false);
+    f.ctx.update(0);
+    f.tree.setCurrent(f.A1);
+    f.store->remove(f.A1);
+    CHECK(f.tree.current() == f.A3);
+    f.tree.collapse(f.A);
+    CHECK(f.tree.current() == f.A);
+    CHECK_FALSE(f.tree.itemEnabled(0));
+    f.tree.setCurrent(f.B);
+    f.store->remove(f.B);  // only the disabled A is left
+    CHECK(f.tree.current() == f.A);
+}

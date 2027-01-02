@@ -1119,11 +1119,15 @@ void ItemView::itemsInserted(std::size_t first, std::size_t n) {
     ++partsChange_;
     // A current or anchor key shiftKeys dropped: the row stays where its index went.
     const bool curDropped = std::exchange(curKeyDropped_, false) && cur_ < count_;
-    if (std::exchange(anchorKeyDropped_, false)) anchor_ = cur_;
+    if (std::exchange(anchorKeyDropped_, false)) {
+        anchor_ = cur_;
+        anchorLost_ = true;
+    }
     if (reveal_ && reveal_->placed) shift(reveal_->index);
     recordRevealKey();
     ++gen_;
     invalidateLayout();
+    curLost_ = curLost_ || curDropped;
     announce(selChanged, curDropped);
 }
 
@@ -1199,19 +1203,28 @@ void ItemView::itemsRemoved(std::size_t first, std::size_t n, std::span<const It
         }
     }
     // A removed current row moves to `currentTo`, else the row now at its index, else the last
-    // row. A current key shiftKeys dropped counts as removed.
+    // row; announce() goes on from there to an enabled one. A current key shiftKeys dropped counts as
+    // removed.
     bool moved = std::exchange(curKeyDropped_, false) && cur_ < oldCount;
+    curLost_ = curLost_ || moved;
     if (cur_ < oldCount && cur_ >= first) {
         if (cur_ >= first + n) {
             cur_ -= n;
         } else {
             moved = true;
-            if (currentTo && *currentTo < count_) cur_ = *currentTo;
+            curLost_ = !(currentTo && *currentTo < count_);
+            if (!curLost_) cur_ = *currentTo;
             else cur_ = count_ == 0 ? npos : std::min(cur_, count_ - 1);
         }
     }
-    if (anchor_ < oldCount && anchor_ >= first) anchor_ = anchor_ >= first + n ? anchor_ - n : cur_;
-    if (std::exchange(anchorKeyDropped_, false)) anchor_ = cur_;
+    if (anchor_ < oldCount && anchor_ >= first) {
+        anchorLost_ = anchorLost_ || anchor_ < first + n;
+        anchor_ = anchor_ >= first + n ? anchor_ - n : cur_;
+    }
+    if (std::exchange(anchorKeyDropped_, false)) {
+        anchor_ = cur_;
+        anchorLost_ = true;
+    }
     auto fix = [&](auto& press) {
         if (!press || press->index < first) return;
         if (press->index < first + n) press.reset();
@@ -1270,6 +1283,7 @@ void ItemView::itemsReset(std::size_t newCount) {
     const bool selChanged = !selection_.empty();
     selection_.clear();
     cur_ = anchor_ = npos;
+    curLost_ = anchorLost_ = false;
     pending_.reset();
     touch_.reset();
     touchDrag_.reset();
@@ -1436,7 +1450,7 @@ void ItemView::itemsReordered(std::size_t newCount) {
         return i && *i < newCount ? i : std::nullopt;
     };
     // The current row follows its key; a dropped key moves it as a removal does: to the row now
-    // at its old index, clamped.
+    // at its old index, clamped, and on to an enabled one (announce).
     bool moved = false;
     const bool curDropped = std::exchange(curKeyDropped_, false);
     if (cur_ < oldCount) {
@@ -1444,7 +1458,7 @@ void ItemView::itemsReordered(std::size_t newCount) {
         if (i) {
             cur_ = *i;
         } else {
-            moved = true;
+            moved = curLost_ = true;
             cur_ = newCount == 0 ? npos : std::min(cur_, newCount - 1);
         }
     } else {
@@ -1454,6 +1468,7 @@ void ItemView::itemsReordered(std::size_t newCount) {
     if (anchor_ < oldCount) {
         const std::optional<std::size_t> i = anchorDropped ? std::nullopt : find(anchorKey_);
         anchor_ = i ? *i : cur_;
+        anchorLost_ = anchorLost_ || !i;
     } else {
         anchor_ = npos;
     }
@@ -1508,7 +1523,31 @@ void ItemView::recordKeys() {
     if (touch_ && touch_->index < count_) touch_->key = keyAt(touch_->index);
 }
 
+void ItemView::leaveDisabled() {
+    if (!std::exchange(curLost_, false)) return;
+    const bool withAnchor = std::exchange(anchorLost_, false) && anchor_ == cur_;
+    if (cur_ >= count_) return;
+    const std::optional<std::size_t> to = nearestEnabled(cur_, true);  // user code
+    if (!to || *to == cur_) return;
+    cur_ = *to;
+    if (withAnchor) anchor_ = cur_;
+    heldCurrentMoved_ = true;
+}
+
 void ItemView::announce(bool selChanged, bool currentMoved) {
+    // The view outlives a removal that the model asks for in here.
+    std::optional<Context::DispatchGuard> asking;
+    if (curLost_ && holds_ == 0 && !behindModel()) {
+        recordKeys();
+        // Kept for the next announcement if the model throws or changes its rows.
+        heldSelChanged_ = heldSelChanged_ || selChanged;
+        heldCurrentMoved_ = heldCurrentMoved_ || currentMoved;
+        selChanged = currentMoved = false;
+        if (Context* c = context()) asking.emplace(*c);
+        leaveDisabled();  // user code
+    } else if (!curLost_ && holds_ == 0) {
+        anchorLost_ = false;  // it stands at the current row, which was not removed
+    }
     recordKeys();
     syncRows();
     selChanged = std::exchange(heldSelChanged_, false) || selChanged;
@@ -1632,6 +1671,7 @@ bool ItemView::setCurrent(ItemKey key) {
     const std::optional<std::size_t> index = indexOfKey(key);
     if (!index || *index >= count_) return false;
     cur_ = anchor_ = *index;
+    curLost_ = anchorLost_ = false;
     announce(false);
     return true;
 }
@@ -1670,6 +1710,7 @@ bool ItemView::selectRows(std::size_t a, std::size_t b, bool add) {
     if (gen != gen_) return false;  // it changed the rows
     if (off <= b) {
         ItemSelection next;
+        std::vector<ItemKey> keys;
         if (run) {
             if (off > a) next.add(keyAt(a), keyAt(off - 1));
             for (std::size_t i = off + 1; i <= b; ++i) {
@@ -1681,7 +1722,6 @@ bool ItemView::selectRows(std::size_t a, std::size_t b, bool add) {
                 i = end + 1;  // disabled, or past b
             }
         } else {
-            std::vector<ItemKey> keys;
             for (std::size_t i = a; i <= b; ++i) {
                 if (i == off || (i > off && !on(i))) continue;
                 if (gen != gen_) return false;
@@ -1692,7 +1732,10 @@ bool ItemView::selectRows(std::size_t a, std::size_t b, bool add) {
         if (gen != gen_ || next.empty()) return false;
         if (add) {
             const std::uint64_t n = selection_.count();
-            for (const ItemSelection::Range& r : next.ranges()) selection_.add(r.first, r.last);
+            if (run)
+                for (const ItemSelection::Range& r : next.ranges()) selection_.add(r.first, r.last);
+            else
+                selection_.add(std::span<const ItemKey>(keys));  // merged once: they may be scattered
             return selection_.count() != n;
         }
         if (next == selection_) return false;
@@ -1744,6 +1787,7 @@ void ItemView::moveCurrent(std::size_t index, bool shift, bool primary, bool ani
         anchor_ = index;
     }
     cur_ = index;
+    curLost_ = anchorLost_ = false;
     requestReveal(index, RevealAlign::Nearest, animate);
     announce(changed);
     // Last (the event's dispatch scope keeps this alive through announce's handlers).
@@ -1775,6 +1819,7 @@ void ItemView::pointerSelect(std::size_t index, const PointerEvent& e) {
         break;
     }
     cur_ = index;
+    curLost_ = anchorLost_ = false;
     announce(changed);
 }
 
@@ -1857,6 +1902,7 @@ void ItemView::contextSelect(std::size_t index) {
     const bool changed = mode_ != SelectionMode::NoSelection && !isSelected(keyAt(index));
     if (changed) selectOnly(index);
     cur_ = anchor_ = index;
+    curLost_ = anchorLost_ = false;
     announce(changed);
 }
 
@@ -1934,6 +1980,7 @@ bool ItemView::handleItemPointer(const Event& e, const PointerEvent& p) {
             // (A focused handler may have taken the press away.)
             if (captureWithin(p)) pending_ = PendingPress{p.type, p.pointerId, index, keyAt(index)};
             cur_ = anchor_ = index;
+            curLost_ = anchorLost_ = false;
             announce(false);
         } else {
             pointerSelect(index, p);
@@ -2334,8 +2381,9 @@ bool ItemView::drop(const DragEvent& e, DropAction action) {
     endDropLine();
     if (std::exchange(handlerTarget_, false)) return Widget::drop(e, action);
     if (!dropEnabled_) return false;
-    // Read again at the release (no user code): the session re-asks only when the pointer or
-    // the modifiers moved, and the rows may have changed since the last Move.
+    // Read again at the release: the session re-asks only when the pointer or the modifiers moved,
+    // and the rows may have changed since the last Move. The filter is not asked again; the model is,
+    // whether the row is enabled, when that row changed since it was shown (user code).
     const std::optional<DropPlace> place = dropPlaceAt(e.pos);
     if (!place || dropRefused(e, place->position)) return false;
     dropped.emit(e, place->position, action);  // user code, inside the drop's dispatch scope

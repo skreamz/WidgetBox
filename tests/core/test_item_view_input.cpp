@@ -1420,3 +1420,209 @@ TEST_CASE("the tooltip of a disabled row still shows") {
     for (const auto& c : f.win.overlay().children()) shown = shown || (c->typeName() == "Tooltip" && c->visible());
     CHECK(shown);
 }
+
+TEST_CASE("a removed current row goes to the nearest enabled one") {
+    Fixture f(8);
+    f.list.setSelectionMode(SelectionMode::Multi);
+    f.model->setEnabled(3, false);
+    f.model->setEnabled(4, false);
+    f.model->setEnabled(7, false);
+    f.ctx.update(0);
+    f.list.setCurrent(2);
+    f.currents.clear();
+    f.model->remove(2);  // a3 and a4 are disabled
+    CHECK(f.list.currentIndex() == std::size_t{4});
+    CHECK(f.model->at(4) == "a5");
+    CHECK(f.currents == Currents{4});  // told once
+    // A Shift range starts there too.
+    f.ctx.update(0);
+    f.list.focus();
+    f.in.key(Key::Up, kShift);
+    CHECK(f.ranges() == Ranges{{1, 1}, {4, 4}});
+    f.list.setCurrent(5);
+    f.model->remove(5);  // only the disabled a7 is past it
+    CHECK(f.list.currentIndex() == std::size_t{4});
+    // An app's Delete key meets no disabled row before the enabled ones are gone.
+    while (const auto at = f.list.currentIndex()) {
+        if (!f.list.itemEnabled(*at)) break;
+        f.model->remove(*at);
+    }
+    CHECK(f.model->rowCount() == 3);
+    CHECK(f.list.currentIndex() == std::size_t{0});  // none enabled: the row that took a0's place
+    for (std::size_t i = 0; i < 3; ++i) CHECK_FALSE(f.list.itemEnabled(i));
+}
+
+TEST_CASE("a removal asks a model without disabled rows once, and only for a lost current row") {
+    Fixture f(0);
+    auto rows = std::make_shared<AskedRows>(50);
+    f.list.setModel(rows);
+    f.ctx.update(0);
+    f.list.setCurrent(5);
+    rows->asked = 0;
+    rows->rows = 49;
+    rows->rowsRemoved.emit(8, 1);
+    CHECK(rows->asked == 0);
+    rows->rows = 48;
+    rows->rowsRemoved.emit(5, 1);
+    CHECK(rows->asked == 1);
+    CHECK(f.list.currentIndex() == std::size_t{5});
+}
+
+TEST_CASE("a model that signals its removals late is asked when its rows are known") {
+    Fixture f(0);
+    auto rows = std::make_shared<AskedRows>(6);
+    std::size_t out = 0;  // the largest row it was asked for while it had fewer
+    rows->on = [&, r = rows.get()](std::size_t i) {
+        if (i >= r->rows) out = std::max(out, i);
+        return i != 2;
+    };
+    f.list.setModel(rows);
+    f.ctx.update(0);
+    f.list.setCurrent(2);
+    f.currents.clear();
+    rows->rows = 4;  // two removals, both made before the first signal
+    rows->rowsRemoved.emit(2, 1);
+    rows->rowsRemoved.emit(4, 1);
+    CHECK(f.list.currentIndex() == std::size_t{3});
+    CHECK(f.currents.back() == ItemKey{3});
+    CHECK(out == 0);
+    // A handler ahead of the view changes the rows again.
+    wb::StringListModel* m = f.model.get();
+    m->setRows({"a", "b", "c", "d", "e"});
+    Fixture g(0);
+    bool again = true;
+    auto model = std::make_shared<wb::StringListModel>(std::vector<std::string>{"a", "b", "c", "d", "e"});
+    model->rowsRemoved.connect([&](std::size_t, std::size_t) {
+        if (std::exchange(again, false)) model->remove(3);  // "e"
+    });
+    model->setEnabled(2, false);
+    g.list.setModel(model);
+    g.ctx.update(0);
+    g.list.setCurrent(1);
+    model->remove(1);  // "c" is disabled, "d" stays
+    CHECK(model->rowCount() == 3);
+    CHECK(g.list.currentIndex() == std::size_t{2});
+    CHECK(g.list.itemEnabled(2));
+}
+
+TEST_CASE("a model that removes the view or changes its rows while it is asked after a removal") {
+    for (const bool view : {false, true}) {
+        CAPTURE(view);
+        Fixture f(0);
+        auto rows = std::make_shared<AskedRows>(9);
+        f.list.setModel(rows);
+        f.ctx.update(0);
+        f.list.setCurrent(4);
+        ListView* const list = &f.list;
+        bool armed = true;
+        rows->on = [&, r = rows.get()](std::size_t i) {
+            if (std::exchange(armed, false)) {
+                if (view) {
+                    list->remove(wb::Transition::Immediate);
+                } else {
+                    r->rows = 3;
+                    r->reset.emit();
+                }
+            }
+            return i != 4;
+        };
+        rows->rows = 8;
+        rows->rowsRemoved.emit(4, 1);
+        CHECK_FALSE(armed);
+        if (view) {
+            CHECK(f.win.root().children().empty());
+        } else {
+            CHECK(f.list.count() == 3);
+            CHECK_FALSE(f.list.current());
+        }
+    }
+}
+
+TEST_CASE("Primary and Shift add a range without its disabled rows to the selection") {
+    Fixture f(10);
+    f.list.setSelectionMode(SelectionMode::Multi);
+    f.model->setEnabled(5, false);
+    f.ctx.update(0);
+    f.in.click(row(1));
+    f.in.click(row(4), kCtrl);
+    constexpr Modifiers both{.shift = true, .ctrl = true};
+    f.in.click(row(7), both);
+    CHECK(f.ranges() == Ranges{{1, 1}, {4, 4}, {6, 7}});
+    const int before = f.selections;
+    f.in.click(row(7), both);  // nothing new
+    CHECK(f.selections == before);
+    CHECK(f.ranges() == Ranges{{1, 1}, {4, 4}, {6, 7}});
+}
+
+TEST_CASE("a focused handler that removes the view during a press on a disabled row") {
+    Fixture f(5);
+    f.model->setEnabled(2, false);
+    f.ctx.update(0);
+    ListView* const list = &f.list;
+    list->focused.connect([list] { list->remove(wb::Transition::Immediate); });
+    SUBCASE("a mouse") { f.in.click(row(2)); }
+    SUBCASE("a finger") {
+        f.in.pointer(PointerAction::Down, row(2), 0, {}, 1, PointerType::Touch, 5);
+        f.in.pointer(PointerAction::Up, row(2), 0, {}, 1, PointerType::Touch, 5);
+    }
+    CHECK(f.win.root().children().empty());
+    CHECK(f.selections == 0);
+    CHECK(f.currents.empty());
+}
+
+TEST_CASE("a press on a view inside a disabled row goes to the outer view") {
+    Fixture f(3);
+    auto inner = stringRows(3);
+    inner->setEnabled(1, false);
+    f.list.setRowHeight(60);
+    f.list.setDelegate({[&](ViewItem& it) -> wb::Widget& {
+                            auto& l = it.add<ListView>();
+                            l.setRowHeight(20).setModel(inner);
+                            return l;
+                        },
+                        {}});
+    f.model->setEnabled(0, false);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    REQUIRE(f.list.itemAt(0));
+    auto& nested = dynamic_cast<ListView&>(*f.list.itemAt(0)->children().front());
+    REQUIRE(nested.itemAt(1));
+    for (const std::size_t i : {0u, 1u}) {  // an enabled and a disabled row of the inner view
+        const wb::Rect r = nested.itemRect(i);
+        f.in.click({r.x + 20, r.y + 10});
+        CHECK(f.list.hasFocus());
+        CHECK_FALSE(nested.current());
+        CHECK_FALSE(f.list.current());
+        f.win.clearFocus();
+    }
+}
+
+TEST_CASE("a touch hold on a disabled row opens the menu as on empty space") {
+    Fixture f(5);
+    f.model->setEnabled(2, false);
+    f.list.setSelectionMode(SelectionMode::Multi);
+    f.list.setSelection([] { ItemSelection s; s.add(0, 1); return s; }());
+    auto& menu = f.win.overlay().add<wb::Menu>();
+    menu.addAction("Paste", [] {});
+    f.list.setContextMenu(&menu);
+    f.ctx.update(0);
+    f.in.pointer(PointerAction::Down, row(2), 0, {}, 1, PointerType::Touch, 5);
+    f.ctx.update(0.6);
+    f.ctx.update(0);
+    CHECK(menu.isOpen());
+    CHECK(f.ranges() == Ranges{{0, 1}});
+    CHECK_FALSE(f.list.current());
+    f.in.pointer(PointerAction::Up, row(2), 0, {}, 1, PointerType::Touch, 5);
+    CHECK(f.ranges() == Ranges{{0, 1}});
+}
+
+TEST_CASE("a pen press on a disabled row focuses the view and selects nothing") {
+    Fixture f(5);
+    f.model->setEnabled(2, false);
+    f.ctx.update(0);
+    f.in.pointer(PointerAction::Down, row(2), 0, {}, 1, PointerType::Pen, 3);
+    f.in.pointer(PointerAction::Up, row(2), 0, {}, 1, PointerType::Pen, 3);
+    CHECK(f.list.hasFocus());
+    CHECK(f.ranges().empty());
+    CHECK_FALSE(f.list.current());
+}
