@@ -634,6 +634,19 @@ private:
 /// up/down step (Up increases), and Left/Right are not consumed. In a right-to-left layout a horizontal
 /// slider is reflected: the minimum is at the right, and Left and the D-pad's left raise the value. Values
 /// are always finite and inside [minimum(), maximum()].
+///
+/// Edits: what the user does is reported as editBegun, any number of changed, then
+/// editEnded(committed), so an editor makes one undo entry of it. editing() is true in between.
+/// - A press is one edit until its release or its pointer's Cancel (committed), also when the value
+///   never changed. Another pointer's press is ignored meanwhile, and a key's step is part of it.
+/// - Escape during a drag restores the value before the press (changed when it differs), ends with
+///   editEnded(false) and is consumed; the rest of that press does nothing.
+/// - A slider hidden, disabled or moved to another window during a drag keeps the value reached and
+///   emits editEnded(true) from afterLayout().
+/// - A key, D-pad or screen reader step is one edit, and only when it changes the value.
+/// A handler that removes the slider gets no later signal from it, nor does destroying it emit any.
+/// An exception from a handler propagates and the edit still ends, once: a drag at its release,
+/// any other in the next update.
 class Slider : public Widget {
 public:
     /// Non-finite bounds fall back to 0 and 1, and reversed bounds are swapped.
@@ -652,8 +665,19 @@ public:
     /// Re-lays the slider out; the value is kept. Emits nothing.
     Slider& setOrientation(Orientation o);
     Orientation orientation() const { return orientation_; }
+    /// What a screen reader says for a value, such as "50 percent" or "Medium", in place of the
+    /// number (null: the number again). Called with value() when the accessibility tree describes
+    /// the slider, so it must not change the UI; an exception from it comes out of
+    /// Context::update(). Set it again when its texts change for another reason than the value.
+    Slider& setValueText(std::function<std::string(float)> text);
+    /// Whether an edit is open (editBegun emitted, editEnded not yet).
+    bool editing() const { return editing_; }
     /// Connects fn to changed.
     Slider& onChange(std::function<void(float)> fn) { changed.connect(std::move(fn)); return *this; }
+    /// Connects fn to editBegun.
+    Slider& onEditBegun(std::function<void()> fn) { editBegun.connect(std::move(fn)); return *this; }
+    /// Connects fn to editEnded.
+    Slider& onEditEnded(std::function<void(bool)> fn) { editEnded.connect(std::move(fn)); return *this; }
     Size measure(Size available) override;
     bool handleEvent(const Event& e) override;
     bool focusable() const override { return true; }
@@ -670,15 +694,24 @@ public:
     std::string_view typeName() const override { return "Slider"; }
     Role role() const override { return Role::Slider; }
 
-    /// Fires with the new value when user input changes it (not from setValue).
+    /// Fires with the new value when user input changes it (not from setValue), Escape's restore
+    /// included.
     Signal<float> changed;
+    /// An edit starts.
+    Signal<> editBegun;
+    /// An edit ends: true when its value stays, false when Escape put the old value back. Only
+    /// Escape restores it: a pad's buttons and Key::Back never do.
+    Signal<bool> editEnded;
 
 protected:
     void paintContent(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
-    /// Named by label(); range {minimum, maximum, value, step} and the value as text (up to 3
-    /// decimals, trailing zeros trimmed). Increment and Decrement step up and down as the
-    /// arrow keys do, emitting changed. No Activate.
+    void afterLayout() override;
+    bool cancelPointerGesture() override;
+    void captureDropped(PointerType type, std::uint64_t pointerId) override;
+    /// Named by label(); range {minimum, maximum, value, step} and the value as text
+    /// (setValueText's, else up to 3 decimals, trailing zeros trimmed). Increment and Decrement step
+    /// up and down as the arrow keys do, one edit each. No Activate.
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
 
@@ -689,13 +722,25 @@ private:
     void setFromPoint(Vec2 pos);
     /// setFromPoint for a pointer event; a touch drag of a stepped slider ticks Selection per new step.
     void setFromPointTick(const PointerEvent& p);
+    /// A key's, pad's or screen reader's new value: an edit of its own when it changes the value.
+    void stepTo(float v);
+    void beginEdit();
+    /// Ends the open edit, if any: editEnded(commit), unless the slider is being removed.
+    void finishEdit(bool commit);
+    /// Leaves the open edit's end to afterLayout(). Runs no user code.
+    void oweEnd(bool commit);
     float keyStep() const;
     bool vertical() const { return orientation_ == Orientation::Vertical; }
 
     float min_ = 0, max_ = 1, value_ = 0, step_ = 0;
     Orientation orientation_ = Orientation::Horizontal;
-    /// The pointer of the drag in progress; its capture is checked on every event.
+    std::function<std::string(float)> valueText_;
+    bool editing_ = false;
+    float editStart_ = 0;            ///< the value before the edit
+    std::optional<bool> endOwed_;    ///< the open edit's editEnded, from afterLayout()
+    /// The pointer of the press in progress; its capture is checked on every event.
     bool dragging_ = false;
+    bool cancelled_ = false;  ///< Escape ended the press's edit: the rest of it is ignored
     PointerType dragType_ = PointerType::Mouse;
     std::uint64_t dragId_ = 0;
 };

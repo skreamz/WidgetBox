@@ -3,6 +3,7 @@
 #include <cmath>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "access_format.hpp"
 #include "hold_hook.hpp"
@@ -86,11 +87,84 @@ void Slider::userSet(float v) {
     // Step before user code: once per key press or increment, and during a drag only for a
     // stepped slider (each landing on another step; an unstepped drag moves continuously).
     std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for `changed`
-    if (Context* c = context(); c && (!dragging_ || step_ > 0)) {
+    if (Context* c = context(); c && (!dragging_ || cancelled_ || step_ > 0)) {
         guard.emplace(*c);
         c->emitFeedback(UiFeedback::Step, this);
     }
     changed.emit(value_);
+}
+
+// --- Slider edits: one from editBegun to editEnded ---
+
+void Slider::beginEdit() {
+    editing_ = true;
+    editStart_ = value_;
+    editBegun.emit();
+}
+
+void Slider::finishEdit(bool commit) {
+    endOwed_.reset();
+    if (!std::exchange(editing_, false) || removalPendingFor(*this)) return;
+    editEnded.emit(commit);
+}
+
+void Slider::oweEnd(bool commit) {
+    if (!editing_) return;
+    endOwed_ = commit;
+    requestAfterLayout();
+}
+
+void Slider::afterLayout() {
+    if (endOwed_) finishEdit(*endOwed_);
+}
+
+void Slider::stepTo(float v) {
+    if (clampSnap(v) == value_) return;
+    std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for the end
+    if (Context* c = context()) guard.emplace(*c);
+    if (endOwed_) {
+        finishEdit(*endOwed_);
+        if (removalPendingFor(*this) || clampSnap(v) == value_) return;  // its handler may have set v
+    }
+    if (editing_) {  // during a drag, or from a handler of another step: part of that edit
+        userSet(v);
+        return;
+    }
+    try {
+        beginEdit();
+        if (!removalPendingFor(*this)) userSet(v);
+    } catch (...) {
+        oweEnd(true);
+        throw;
+    }
+    finishEdit(true);
+}
+
+bool Slider::cancelPointerGesture() {
+    if (!dragging_ || cancelled_) return false;
+    cancelled_ = true;
+    const float before = value_;
+    setValue(editStart_);
+    try {
+        if (value_ != before) changed.emit(value_);
+    } catch (...) {
+        oweEnd(false);
+        throw;
+    }
+    finishEdit(false);
+    return true;
+}
+
+void Slider::captureDropped(PointerType type, std::uint64_t pointerId) {
+    if (!dragging_ || type != dragType_ || pointerId != dragId_) return;
+    dragging_ = cancelled_ = false;
+    if (!endOwed_) oweEnd(true);  // no user code here: editEnded(true) follows in afterLayout()
+}
+
+Slider& Slider::setValueText(std::function<std::string(float)> text) {
+    valueText_ = std::move(text);
+    notifyAccessibilityChanged();
+    return *this;
 }
 
 float Slider::keyStep() const { return step_ > 0 ? step_ : (max_ - min_) / 100.f; }
@@ -145,23 +219,33 @@ bool Slider::handleEvent(const Event& e) {
                 first.pointerId = dragId_;
                 if (holdsCapture(first)) return true;
             }
-            capturePointer(*p);
+            dragging_ = cancelled_ = false;
+            finishEdit(endOwed_.value_or(true));  // one whose end has not come yet
+            // Its handler may have hidden, disabled or removed the slider (the capture is gone).
+            if (removalPendingFor(*this) || !capturePointer(*p)) return true;
             detail::HoldHook::continuousDrag(*this);  // held still then dragged, it keeps dragging
             dragging_ = true;
             dragType_ = p->type;
             dragId_ = p->pointerId;
+            beginEdit();
+            if (removalPendingFor(*this) || !holdsCapture(*p)) return true;  // as above
             setFromPointTick(*p);
             return true;
         case PointerAction::Move:
             if (!dragging_) return false;
             if (dragType_ != p->type || dragId_ != p->pointerId) return false;
-            if (!holdsCapture(*p)) { dragging_ = false; return false; }
-            setFromPointTick(*p);
+            if (!holdsCapture(*p)) {
+                dragging_ = cancelled_ = false;
+                finishEdit(endOwed_.value_or(true));
+                return false;
+            }
+            if (!cancelled_) setFromPointTick(*p);
             return true;
         case PointerAction::Up:
         case PointerAction::Cancel:
             if (!dragging_ || dragType_ != p->type || dragId_ != p->pointerId) return false;
-            dragging_ = false;
+            dragging_ = cancelled_ = false;
+            finishEdit(endOwed_.value_or(true));
             return true;
         default: return false;
         }
@@ -192,8 +276,8 @@ bool Slider::handleEvent(const Event& e) {
     } else {
         return false;
     }
-    if (jump) userSet(jump < 0 ? min_ : max_);
-    else userSet(value_ + static_cast<float>(dir) * mult * keyStep());
+    if (jump) stepTo(jump < 0 ? min_ : max_);
+    else stepTo(value_ + static_cast<float>(dir) * mult * keyStep());
     return true;
 }
 
@@ -350,22 +434,23 @@ void Slider::describeAccessibility(AccessInfo& out) const {
     Widget::describeAccessibility(out);
     out.actions.remove(AccessAction::Activate);  // activate() does nothing
     out.range = AccessRange{min_, max_, value_, step_};
-    // The slider draws no text: the value as a NumberField shows it by default.
-    out.value = detail::showDecimal(static_cast<double>(value_), 3, detail::regionOf(*this).decimalSeparator);
+    // The slider draws no text: the app's, else the value as a NumberField shows it by default.
+    if (valueText_) out.value = valueText_(value_);
+    else out.value = detail::showDecimal(static_cast<double>(value_), 3, detail::regionOf(*this).decimalSeparator);
     if (enabled()) {
         out.actions.add(AccessAction::Increment);
         out.actions.add(AccessAction::Decrement);
     }
 }
 
-// One key step through userSet, as Right and Left (Up and Down when vertical) do: changed is
-// emitted when the value moves.
+// One key step through stepTo, as Right and Left (Up and Down when vertical) do: one edit when the
+// value moves.
 bool Slider::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
     if (action != AccessAction::Increment && action != AccessAction::Decrement)
         return Widget::performAccessibilityAction(action, args);
     if (!enabled()) return false;
     const float dir = action == AccessAction::Increment ? 1.f : -1.f;
-    userSet(value_ + dir * keyStep());
+    stepTo(value_ + dir * keyStep());
     return true;
 }
 

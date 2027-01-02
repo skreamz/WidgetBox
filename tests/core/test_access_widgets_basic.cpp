@@ -5,6 +5,7 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -486,6 +487,75 @@ TEST_CASE("Slider exposes role name value states and actions") {
     CHECK(f.act(s, AccessAction::Increment));
     REQUIRE(changes.size() == 5);
     CHECK(changes[4] == doctest::Approx(5.1));
+}
+
+TEST_CASE("a screen reader's step on a Slider is one edit") {
+    Fixture f;
+    auto& s = f.col.add<wb::Slider>(0.f, 10.f, 9.f).setStep(1);
+    std::vector<std::string> log;
+    s.onEditBegun([&] { log.push_back("begin"); });
+    s.onChange([&](float) { log.push_back("changed"); });
+    s.onEditEnded([&](bool committed) { log.push_back(committed ? "end 1" : "end 0"); });
+    f.activate();
+    CHECK(f.act(s, AccessAction::Increment));
+    CHECK(log == std::vector<std::string>{"begin", "changed", "end 1"});
+    CHECK(f.act(s, AccessAction::Increment));  // at the maximum
+    CHECK(log.size() == 3);
+
+    // One that removes the slider.
+    s.onEditEnded([&](bool) { s.remove(); });
+    const auto id = idOf(s);
+    CHECK(f.act(s, AccessAction::Decrement));
+    CHECK(log.size() == 6);
+    CHECK(f.tree().node(id) == nullptr);
+}
+
+TEST_CASE("Slider setValueText gives the spoken value") {
+    Fixture f;
+    auto& s = f.col.add<wb::Slider>(0.f, 2.f, 1.f).setStep(1);
+    f.activate();
+    const auto spoken = [&] { return f.tree().node(idOf(s))->info.value; };
+    CHECK(spoken() == "1");
+    s.setValueText([](float v) { return std::string(v < 1 ? "Low" : v < 2 ? "Medium" : "High"); });
+    f.frame();
+    CHECK(spoken() == "Medium");
+    CHECK(f.tree().node(idOf(s))->info.range->now == 1);  // the number stays
+
+    // A new value brings its text, from the user and from the app.
+    f.ctx.update(1);  // value events are throttled: let setValueText's go out first
+    f.bridge.clear();
+    CHECK(f.act(s, AccessAction::Increment));
+    f.ctx.update(1);
+    CHECK(spoken() == "High");
+    CHECK(f.bridge.count(wb::AccessEvent::Kind::ValueChanged, idOf(s)) == 1);
+    s.setValue(0);
+    f.frame();
+    CHECK(spoken() == "Low");
+
+    s.setValueText(nullptr);
+    f.frame();
+    CHECK(spoken() == "0");
+}
+
+TEST_CASE("a throwing Slider setValueText leaves update and the tree recovers") {
+    Fixture f;
+    auto& s = f.col.add<wb::Slider>(0.f, 2.f, 1.f);
+    f.activate();
+    bool armed = true;
+    s.setValueText([&](float) {
+        if (armed) throw std::runtime_error("text");
+        return std::string("fine");
+    });
+    f.ctx.update(0);
+    CHECK_THROWS_WITH_AS(f.ctx.update(0), "text", std::runtime_error);
+    armed = false;
+    try {
+        f.frame();  // may bring the error of the update that threw
+    } catch (const std::runtime_error&) {
+    }
+    f.frame();
+    REQUIRE(f.inTree(s));
+    CHECK(f.tree().node(idOf(s))->info.value == "fine");
 }
 
 TEST_CASE("ProgressBar exposes role name value states and actions") {
