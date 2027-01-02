@@ -33,7 +33,7 @@ A part is a named piece of a widget. The names are the widget's `Widget::stylePa
 - **`refresh`.** Appended (batch 9) after `track` to the parts of `ScrollArea`, `TextEdit`, `ItemView` and `GridView`: the pull-to-refresh indicator. Appending it shifts no existing part's index.
 - **`track`.** It is appended to the parts of `ScrollArea`, `TextEdit`, `ItemView` (`ListView`, `TreeView`, `TableBody`) and `GridView`: the scrollbar's track, drawn under the thumb only while the bar shows. The built-in rules leave it transparent, and appending it shifts no existing part's index.
 - **A shape-drawn glyph is not a part.** It is the part's **mark** (`Style::mark`), so `Checkbox::indicator { skin: ...; mark: ... }` covers the box and the tick. A mark is drawn over its part's box (or over the shape's own square, see the catalogue), stretched, in `mark-tint`.
-- **Text parts draw only text**, so they take no image: `placeholder`, `prefix`, `shortcut`, `title`, `line-number`, `line-number-current`, `empty`.
+- **Text parts draw only text**, so they take no image: `placeholder`, `prefix`, `suffix`, `shortcut`, `title`, `line-number`, `line-number-current`, `empty`.
 - An unknown part in `setSkin` is ignored; in a theme file it is a selector that matches nothing.
 
 ## 2. The catalogue

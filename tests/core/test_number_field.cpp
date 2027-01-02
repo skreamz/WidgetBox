@@ -136,6 +136,94 @@ TEST_CASE("a NumberField measures 64 wide plus its prefix and padding") {
     CHECK(f.label.target() == &f.nf);
 }
 
+TEST_CASE("a NumberField keeps room for its suffix at the end") {
+    Fixture f;
+    CHECK(f.nf.suffix().empty());
+    CHECK(&f.nf.setSuffix("px") == &f.nf);
+    CHECK(f.nf.suffix() == "px");
+    f.ctx.update(0);
+    // The suffix (2 * 8.4) and the suffix part's left padding (6) are reserved.
+    CHECK(f.nf.bounds().w == doctest::Approx(80 + 16.8 + 6));
+    CHECK(f.nf.bounds().h == doctest::Approx(16.8 + 12));
+    CHECK(f.nf.textInputArea()->rect.x == doctest::Approx(8));
+    CHECK(f.nf.textInputArea()->rect.w == doctest::Approx(64));
+    f.nf.setPrefix("X");
+    f.ctx.update(0);
+    CHECK(f.nf.bounds().w == doctest::Approx(80 + 8.4 + 6 + 16.8 + 6));
+    CHECK(f.nf.textInputArea()->rect.x == doctest::Approx(8 + 8.4 + 6));
+    CHECK(f.nf.textInputArea()->rect.w == doctest::Approx(64));
+    f.nf.setPrefix("").setSuffix("");
+    f.ctx.update(0);
+    CHECK(f.nf.bounds().w == doctest::Approx(80));
+}
+
+TEST_CASE("a NumberField's suffix is no part of its text") {
+    Fixture f;
+    f.ctx.setAppleModifiers(false);  // Ctrl is Primary
+    f.nf.setValue(5).setSuffix("percent");
+    f.ctx.update(0);
+    CHECK(f.nf.text() == "5");
+    CHECK(f.nf.value() == 5);
+    f.click(f.at());
+    REQUIRE(f.nf.hasFocus());
+    f.key(Key::A, {.ctrl = true});
+    CHECK(f.nf.selectedText() == "5");
+    f.key(Key::C, {.ctrl = true});
+    CHECK(f.platform.clipboard == "5");
+    // Its own word typed over the selection is filtered as without a suffix, and is no number.
+    f.type("percent");
+    CHECK(f.nf.text() == "ee");
+    CHECK(f.nf.suffix() == "percent");
+    f.key(Key::Enter);
+    CHECK(f.nf.text() == "5");
+    CHECK(f.rec.values.empty());
+    f.nf.selectAll();
+    f.type("7");
+    CHECK(f.nf.text() == "7");
+    f.key(Key::Enter);
+    CHECK(f.nf.value() == 7);
+    // A number pasted with its unit keeps the number.
+    f.nf.setSuffix("px");
+    f.platform.clipboard = "12 px";
+    f.nf.selectAll();
+    f.key(Key::V, {.ctrl = true});
+    f.key(Key::Enter);
+    CHECK(f.nf.value() == 12);
+    CHECK(f.nf.text() == "12");
+    CHECK(f.nf.suffix() == "px");
+}
+
+TEST_CASE("a NumberField is scrubbed and clicked on its suffix as elsewhere") {
+    Fixture f;
+    f.nf.setStep(1).setValue(10).setSuffix("px");
+    f.ctx.update(0);
+    const wb::Vec2 on{f.nf.bounds().x + f.nf.bounds().w - 8 - 4, f.nf.bounds().center().y};
+    f.ptr(PointerAction::Down, on);
+    f.ptr(PointerAction::Move, {on.x + 8, on.y});
+    f.ptr(PointerAction::Up, {on.x + 8, on.y});
+    CHECK(f.nf.value() == 12);  // step 1: 0.25 per unit
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    f.ctx.update(1);
+    f.click(on);
+    CHECK(f.nf.hasFocus());
+    CHECK(f.nf.selectedText() == "12");
+}
+
+TEST_CASE("a suffix set while typing keeps the caret in the text box") {
+    Fixture f;
+    f.nf.layout().preferred.w = 80;
+    f.ctx.update(0);
+    f.click(f.at());
+    f.type("1234567");  // 58.8 of the 64
+    f.nf.setSuffix("px");
+    f.ctx.update(0);
+    CHECK(f.nf.text() == "1234567");
+    const auto area = f.nf.textInputArea();
+    CHECK(area->rect.w == doctest::Approx(64 - 16.8 - 6));
+    CHECK(area->cursorX >= 0);
+    CHECK(area->cursorX <= area->rect.w);
+}
+
 TEST_CASE("dragging the field scrubs and a click without dragging starts typing") {
     Fixture f;
     f.nf.setRange(0, 100).setValue(50).setStep(0);
@@ -485,6 +573,13 @@ TEST_CASE("the fill part follows the value's fraction") {
     REQUIRE(rects.size() == 1);
     CHECK(rects[0].x == doctest::Approx(8).epsilon(0.1));
     CHECK(rects[0].w == doctest::Approx(16).epsilon(0.1));  // a quarter of the 64-wide text box
+    // Beside a prefix and a suffix it keeps to the text box.
+    f.nf.setPrefix("X").setSuffix("px").setValue(10);
+    f.ctx.update(0);
+    rects = solidRects(f.ctx.paintWindow(f.win), fill);
+    REQUIRE(rects.size() == 1);
+    CHECK(rects[0].x == doctest::Approx(8 + 8.4 + 6).epsilon(0.1));
+    CHECK(rects[0].w == doctest::Approx(64).epsilon(0.02));
     // Unbounded: no fill.
     f.nf.setRange(0, std::numeric_limits<double>::infinity());
     f.ctx.update(0);

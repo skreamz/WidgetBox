@@ -276,8 +276,9 @@ void addRules(Theme& t) {
     t.rule({"GutterMarker", "warning"}, {.foreground = p.warning});
     t.rule({"GutterMarker", "info"}, {.foreground = p.primary});
     t.rule({"GutterMarker", "breakpoint"}, {.foreground = p.danger});
-    // NumberField's prefix label, 6 from the value, and the value's fraction under the text.
+    // NumberField's prefix and suffix, 6 from the value, and the value's fraction under the text.
     t.rule({"NumberField", "", {}, "prefix"}, {.foreground = p.textMuted, .padding = Insets{0, 0, 6, 0}});
+    t.rule({"NumberField", "", {}, "suffix"}, {.foreground = p.textMuted, .padding = Insets{6, 0, 0, 0}});
     t.rule({"NumberField", "", {}, "fill"}, {.background = highlight});
     // ComboBox's arrow, and its list on the popup's card (the popup draws the background).
     t.rule({"ComboBox", "", {}, "arrow"}, {.foreground = p.textMuted});

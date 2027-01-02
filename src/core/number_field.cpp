@@ -10,6 +10,7 @@
 #include <string>
 #include <utility>
 
+#include "access_tree_builder.hpp"
 #include "hold_hook.hpp"
 #include "mirror.hpp"
 #include "number_detail.hpp"
@@ -27,9 +28,10 @@ namespace wb {
 
 namespace {
 
-constexpr std::array<std::string_view, 4> kParts{"selection", "placeholder", "prefix", "fill"};
+constexpr std::array<std::string_view, 5> kParts{"selection", "placeholder", "prefix", "fill", "suffix"};
 constexpr std::size_t kPrefixPart = 2;
 constexpr std::size_t kFillPart = 3;
+constexpr std::size_t kSuffixPart = 4;
 constexpr double kIntegerLimit = 9007199254740992.0;  // 2^53
 constexpr std::string_view kMixedPlaceholder = "\u2014";
 
@@ -246,6 +248,15 @@ NumberField& NumberField::setPrefix(std::string p) {
     prefix_ = std::move(p);
     invalidateLayout();
     invalidatePaint();
+    return *this;
+}
+
+NumberField& NumberField::setSuffix(std::string s) {
+    if (s == suffix_) return *this;
+    suffix_ = std::move(s);
+    invalidateLayout();
+    invalidatePaint();
+    notifyAccessibilityChanged();  // the description starts with it
     return *this;
 }
 
@@ -567,11 +578,25 @@ Size NumberField::measure(Size available) {
 
 std::span<const std::string_view> NumberField::styleParts() const { return kParts; }
 
+float NumberField::affixWidth(std::size_t part, const std::string& text) const {
+    if (text.empty()) return 0;
+    const Style& ps = partStyle(part);
+    return ps.padding.left + detail::measureText(*this, ps, text, {}).w + ps.padding.right;
+}
+
 Insets NumberField::reservedInsets() const {
-    if (prefix_.empty()) return {};
-    const Style& ps = partStyle(kPrefixPart);
-    const Size t = detail::measureText(*this, ps, prefix_, {});
-    return {ps.padding.left + t.w + ps.padding.right, 0, 0, 0};
+    return {affixWidth(kPrefixPart, prefix_), 0, affixWidth(kSuffixPart, suffix_), 0};
+}
+
+void NumberField::paintAffix(Painter& p, std::size_t part, const std::string& text) const {
+    if (text.empty()) return;
+    const Style& ps = partStyle(part);
+    const Rect inner = bounds().inset(style().padding);
+    const float room = affixWidth(part, text);
+    const float w = room - ps.padding.left - ps.padding.right;
+    const float from = part == kSuffixPart ? inner.x + inner.w - room : inner.x;
+    const Rect box = detail::mirrorIf(detail::rtl(*this), bounds(), {from + ps.padding.left, inner.y, w, inner.h});
+    if (detail::drawsText(ps, ps.foreground) && w > 0) detail::paintText(p, *this, ps, text, box, ps.foreground, {});
 }
 
 void NumberField::paintContent(Painter& p) {
@@ -591,15 +616,8 @@ void NumberField::paintContent(Painter& p) {
             }
         }
     }
-    if (!prefix_.empty()) {
-        const Style& ps = partStyle(kPrefixPart);
-        const Rect inner = bounds().inset(style().padding);
-        const float w = reservedInsets().left - ps.padding.left - ps.padding.right;
-        const Rect box = detail::mirrorIf(detail::rtl(*this), bounds(),
-                                          {inner.x + ps.padding.left, inner.y, w, inner.h});
-        if (detail::drawsText(ps, ps.foreground) && w > 0)
-            detail::paintText(p, *this, ps, prefix_, box, ps.foreground, {});
-    }
+    paintAffix(p, kPrefixPart, prefix_);
+    paintAffix(p, kSuffixPart, suffix_);
     TextField::paintContent(p);
 }
 
@@ -715,6 +733,7 @@ void NumberField::describeAccessibility(AccessInfo& out) const {
     // TextField's placeholder is the em dash while mixed: the name is this field's own.
     out.name = label();
     if (out.name.empty()) out.name = placeholder_;
+    describeWith(out.description, std::string(out.description));  // the tooltip
     out.range = AccessRange{minimum(), maximum(), value_, step_};
     out.states.mixed = mixed_;
     if (enabled() && !readOnly()) {
@@ -722,6 +741,17 @@ void NumberField::describeAccessibility(AccessInfo& out) const {
         out.actions.add(AccessAction::Decrement);
     }
 }
+
+void NumberField::describeWith(std::string& out, const std::string& theirs) const {
+    out = suffix_;
+    if (theirs != suffix_) detail::joinSpoken(out, theirs);
+}
+
+void NumberField::internalDescribeInvalid(std::string& out, const std::string& reason) const {
+    describeWith(out, reason);
+}
+
+void NumberField::internalDescribeApp(std::string& out, const std::string& app) const { describeWith(out, app); }
 
 bool NumberField::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
     switch (action) {

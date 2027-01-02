@@ -874,6 +874,42 @@ TEST_CASE("NumberField exposes role name value states and actions") {
     CHECK(begun == 5);
 }
 
+TEST_CASE("a NumberField's description starts with its suffix") {
+    using K = wb::AccessEvent::Kind;
+    Fixture f;
+    auto& n = f.col.add<wb::NumberField>(2);
+    n.setLabel("Width");
+    f.activate();
+    CHECK(describe(n).description.empty());
+    n.setSuffix("px");
+    f.frame();
+    CHECK(f.bridge.count(K::NodeChanged, idOf(n)) == 1);
+    REQUIRE(f.tree().node(idOf(n)) != nullptr);
+    CHECK(f.tree().node(idOf(n))->info.description == "px");
+    CHECK(describe(n).name == "Width");
+    CHECK(describe(n).value == "2");  // the text that is edited
+    n.setTooltip("Of the frame");
+    CHECK(describe(n).description == "px. Of the frame");
+    n.setInvalidReason("Too wide");
+    CHECK(describe(n).description == "px. Too wide");
+    CHECK(describe(n).states.invalid);
+    n.setAccessibleDescription("Without the border");  // in place of the reason, as on every widget
+    CHECK(describe(n).description == "px. Without the border");
+    n.setAccessibleDescription("px");  // said once
+    CHECK(describe(n).description == "px");
+    n.setAccessibleDescription("");
+    n.setMixed(true);
+    CHECK(describe(n).description == "px. Too wide");
+    n.setSuffix("");
+    CHECK(describe(n).description == "Too wide");
+    n.setInvalidReason("");
+    CHECK(describe(n).description == "Of the frame");
+    // The max length is not in it: the platform bridges add that at the end.
+    n.setTooltip("").setSuffix("px").setMaxLength(4);
+    CHECK(describe(n).description == "px");
+    CHECK(describe(n).maxLength == 4);
+}
+
 TEST_CASE("ComboBox exposes role name value states and actions") {
     Fixture f;
     auto& c = f.col.add<wb::ComboBox>(std::vector<std::string>{"Arial", "Courier"}, "Arial");

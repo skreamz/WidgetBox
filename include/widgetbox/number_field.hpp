@@ -45,15 +45,17 @@ struct NumberText;  // the text as an entry or a value (src/core/number_text.hpp
 /// integer field) is how many decimals the text shows, trailing zeros trimmed (values of 1e15 and
 /// more show as m.mmmmme+N). setValue, setRange, setStep, setInteger and setDecimals emit nothing.
 ///
-/// Text: the formatted value, and a prefix (setPrefix, e.g. "X") drawn inside the field where the
-/// layout starts, in the part "prefix" (built-in: textMuted, 6 between it and the number), in room
-/// the text box leaves for it (TextField::reservedInsets). While mixed (setMixed(true): several
-/// objects with different values, for multi-object editing) the text is empty and the placeholder
-/// is an em dash (U+2014); setValue clears mixed. With a finite minimum and maximum (as set: an
-/// integer field's +-2^53 does not count), the part "fill" (built-in: the theme's primary at alpha
-/// 0x33) fills the value's fraction of the text box under the text, from the side where the layout
-/// starts (Blender's slider look); nothing while mixed. The number itself always reads left to
-/// right.
+/// Text: the formatted value, and around it a prefix (setPrefix, e.g. "X") and a suffix (setSuffix,
+/// e.g. "px"), drawn inside the field where the layout starts and where it ends, in the parts "prefix"
+/// and "suffix" (built-in: textMuted, 6 between each and the text box), in room the text box leaves
+/// for them (TextField::reservedInsets). They show while mixed and while typing too, and are no part
+/// of text(): they can't be selected, copied or typed over. A press on them acts as anywhere on the
+/// field. While mixed (setMixed(true): several objects with different values, for multi-object
+/// editing) the text is empty and the placeholder is an em dash (U+2014); setValue clears mixed.
+/// With a finite minimum and maximum (as set: an integer field's +-2^53 does not count), the part
+/// "fill" (built-in: the theme's primary at alpha 0x33) fills the value's fraction of the text box
+/// under the text, from the side where the layout starts (Blender's slider look); nothing while
+/// mixed. The number itself always reads left to right.
 ///
 /// Edit sessions: every gesture is reported as editBegun, any number of valueChanged, then
 /// editEnded(committed), so an inspector makes one undo entry of it. Every signal is emitted after
@@ -130,7 +132,7 @@ struct NumberText;  // the text as an entry or a value (src/core/number_text.hpp
 /// the field as on a TextField, so selecting and copying work. setValue still applies.
 ///
 /// Cursor: ResizeH while not focused, IBeam while focused or read-only. measure() is
-/// kNumberContentWidth plus the reserved prefix and the padding wide, one line high.
+/// kNumberContentWidth plus the room for the prefix and the suffix and the padding wide, one line high.
 class NumberField : public TextField {
 public:
     static constexpr float kNumberContentWidth = 64;
@@ -164,6 +166,13 @@ public:
     ///@{
     NumberField& setPrefix(std::string p);
     const std::string& prefix() const { return prefix_; }
+    ///@}
+    /// A short text drawn inside the field at its end, such as a unit: the right, or the left in a
+    /// right-to-left layout (see Text in the class description). Screen readers hear it at the start of
+    /// the description, as the value is the text that is edited.
+    ///@{
+    NumberField& setSuffix(std::string s);
+    const std::string& suffix() const { return suffix_; }
     ///@}
     /// Whether the field stands for several different values, shown as an em dash (see Text in
     /// the class description).
@@ -269,7 +278,8 @@ protected:
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
     bool acceptsTouchHold(Vec2 point) const override { return hasFocus() && TextField::acceptsTouchHold(point); }
     /// AccessRole SpinButton, named by label(), else the placeholder; range {minimum, maximum,
-    /// value, step}, the value the shown text, mixed while mixed(). Increment and Decrement
+    /// value, step}, the value the shown text, mixed while mixed(). The description is suffix(), then
+    /// the usual one (the app's, else the invalid reason, else the tooltip). Increment and Decrement
     /// step as Up and Down do (one session each); SetText enters the text as a paste and commits
     /// it as Enter does (valueChanged when the value changes), but does not submit: `submitted`
     /// is not emitted (an app that acts on Enter does not act on a screen reader's SetText).
@@ -311,7 +321,15 @@ private:
     std::string internalTextFormNow() const override;
     void internalSetTextForm(const std::string& form) override;
     void internalCommitText() override { commitEntry(); }
+    void internalDescribeInvalid(std::string& out, const std::string& reason) const override;
+    void internalDescribeApp(std::string& out, const std::string& app) const override;
     /// @endcond
+    /// The suffix, then `theirs` (once when they are the same). `out` is not `theirs`.
+    void describeWith(std::string& out, const std::string& theirs) const;
+    /// The room the prefix or suffix takes with its part's padding (0 when empty).
+    float affixWidth(std::size_t part, const std::string& text) const;
+    /// Draws the prefix or suffix in that room.
+    void paintAffix(Painter& p, std::size_t part, const std::string& text) const;
     /// Takes the region's separator for shown_; an entry keeps the one it was typed with.
     void takePoint(bool entry);
     /// Opens a session that sets the value to v (already normalized): editBegun, valueChanged,
@@ -342,6 +360,7 @@ private:
     int decimals_ = 3;
     double dragSpeed_ = 0;
     std::string prefix_;
+    std::string suffix_;
     std::string placeholder_;
     bool mixed_ = false;
     /// What the field last put in its text: a different text is a typed entry.

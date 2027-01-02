@@ -145,7 +145,7 @@ const Triples kBuiltinTriples = {
     {"TextField", "", ""}, {"TextField", "", "selection"}, {"TextField", "", "placeholder"},
     {"TextField", "item-editor", ""},
     {"NumberField", "", ""}, {"NumberField", "", "selection"}, {"NumberField", "", "placeholder"},
-    {"NumberField", "", "prefix"}, {"NumberField", "", "fill"},
+    {"NumberField", "", "prefix"}, {"NumberField", "", "suffix"}, {"NumberField", "", "fill"},
     {"ComboBox", "", ""}, {"ComboBox", "", "selection"}, {"ComboBox", "", "placeholder"},
     {"ComboBox", "", "arrow"}, {"ComboList", "", ""},
     {"TextEdit", "", ""}, {"TextEdit", "", "thumb"}, {"TextEdit", "", "selection"},

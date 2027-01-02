@@ -245,8 +245,9 @@ GutterMarker.error { color: $danger }
 GutterMarker.warning { color: $warning }
 GutterMarker.info { color: $primary }
 GutterMarker.breakpoint { color: $danger }
-// The prefix label, 6 from the value, and the value's fraction under the text.
+// The prefix and the suffix, 6 from the value, and the value's fraction under the text.
 NumberField::prefix { color: $text-muted; padding: 0 6 0 0 }
+NumberField::suffix { color: $text-muted; padding: 0 0 0 6 }
 NumberField::fill { background: alpha($primary, 20%) }
 // ComboBox's arrow, and its list on the popup's card (the popup draws the background).
 ComboBox::arrow { color: $text-muted }
