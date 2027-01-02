@@ -247,6 +247,7 @@ MARKED_CASE(basics, "labels, buttons and ranges") {
     s.col.add<wb::Row>().add<wb::Label>(app("in a row"));
     s.col.add<wb::Grid>().add<wb::Label>(app("in a grid"));
     s.col.add<wb::FlowGrid>().add<wb::Label>(app("in a flow grid"));
+    s.col.add<wb::WrapRow>().add<wb::Label>(app("in a row that wraps"));
     s.col.add<wb::Canvas>().add<wb::Label>(app("on a canvas"));
     auto& area = s.col.add<wb::ScrollArea>();
     area.layout().preferred = wb::Size{200, 40};

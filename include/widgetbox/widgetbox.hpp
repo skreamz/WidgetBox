@@ -82,3 +82,4 @@
 #include "widgetbox/widget_state.hpp"
 #include "widgetbox/widgets.hpp"
 #include "widgetbox/world_screen.hpp"
+#include "widgetbox/wrap_row.hpp"

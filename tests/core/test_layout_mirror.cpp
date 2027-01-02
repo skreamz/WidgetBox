@@ -1,4 +1,4 @@
-// The containers and the splitter in a right-to-left layout: Row, Column, Grid, FlowGrid, Panel, Canvas
+// The containers and the splitter in a right-to-left layout: Row, Column, Grid, FlowGrid, WrapRow, Panel, Canvas
 // and Splitter. Random trees are compared with the left-to-right layout; the other cases have literal
 // numbers. tests/core/test_mirror.cpp has a scenario for each of them too.
 #include <doctest/doctest.h>
@@ -52,7 +52,7 @@ struct Wrapping : wb::Widget {
 
 // --- random trees ---
 
-enum class Kind { Leaf, Row, Column, Panel, Grid, Flow };
+enum class Kind { Leaf, Row, Column, Panel, Grid, Flow, Wrap };
 
 struct Node {
     Kind kind = Kind::Leaf;
@@ -79,7 +79,7 @@ public:
 
     Node make(int depth) {
         Node n;
-        n.kind = depth == 0 ? Kind::Leaf : static_cast<Kind>(1 + below(5));
+        n.kind = depth == 0 ? Kind::Leaf : static_cast<Kind>(1 + below(6));
         n.visible = !chance(10);
         if (directions_ && chance(30)) n.direction = chance(50) ? kLtr : kRtl;
         place(n.layout);
@@ -151,6 +151,9 @@ void build(wb::Widget& parent, const Node& n) {
                     .setStretchColumns(n.stretchColumns)
                     .setContentAlign(n.contentAlign)
                     .setSpacing(n.spacing);
+        break;
+    case Kind::Wrap:
+        made = &parent.add<wb::WrapRow>().setSpacing(n.spacing).setPadding(n.padding).setMainAlign(n.mainAlign);
         break;
     }
     made->layout() = n.layout;

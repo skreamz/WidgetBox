@@ -7,6 +7,7 @@ TEST_CASE("umbrella header exposes the whole public API") {
     wb::Context ctx;
     auto& w = ctx.createWindow({.size{100, 100}});
     w.root().add<wb::Panel>();
+    w.root().add<wb::WrapRow>();
     ctx.update(0);
     CHECK(ctx.paintWindow(w).vertices.size() > 0);
     struct S {

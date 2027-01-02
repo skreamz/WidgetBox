@@ -91,6 +91,7 @@ set(WIDGETBOX_CORE_SOURCES
   src/core/table_view.cpp
   src/core/grid_view.cpp
   src/core/flow_grid.cpp
+  src/core/wrap_row.cpp
   src/core/table_header.cpp
   src/core/drag_drop.cpp
   src/core/caret_moves.cpp

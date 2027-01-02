@@ -581,6 +581,15 @@ MIRROR_CASE(grids, "a grid and a flow grid", "Grid", "FlowGrid") {
     s.check("the columns at the end");
 }
 
+MIRROR_CASE(wrapping, "a row that wraps", "WrapRow") {
+    auto& row = s.col.add<wb::WrapRow>().setSpacing(10).setLineSpacing(4).setPadding({20, 2, 6, 2});
+    for (int i = 0; i < 9; ++i) box(row, static_cast<float>(60 + i * 37 % 90), 16).layout().margin.left = static_cast<float>(i % 3);
+    s.check("packed at the start");
+    row.children()[2]->layout().stretch = 1;
+    row.setMainAlign(wb::MainAlign::End);
+    s.check("packed at the end, one stretched");
+}
+
 MIRROR_CASE(canvas, "a canvas that is asked to", "Canvas") {
     auto& canvas = s.col.add<wb::Canvas>().setMirrored(true);
     canvas.layout().stretch = 1;

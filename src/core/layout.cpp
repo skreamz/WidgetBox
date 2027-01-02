@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "layout_detail.hpp"
@@ -17,10 +18,13 @@ namespace {
 constexpr float kInf = std::numeric_limits<float>::infinity();
 
 using detail::alignIn;
+using detail::availInner;
+using detail::BoxItem;
 using detail::clampTo;
 using detail::clean;
 using detail::cleanInsets;
 using detail::cleanMax;
+using detail::cleanRect;
 using detail::Limits;
 using detail::limitsOf;
 using detail::minContentOf;
@@ -29,11 +33,6 @@ using detail::Placed;
 
 // An available size: NaN and any infinity mean unbounded (+inf); negatives become 0.
 float availOf(float v) { return std::isfinite(v) ? std::max(v, 0.f) : kInf; }
-// Available size minus padding, clamped at 0; unbounded stays unbounded.
-float availInner(float v, float pad) { return std::isfinite(v) ? std::max(0.f, v - pad) : kInf; }
-Rect cleanRect(Rect r) {
-    return {std::isfinite(r.x) ? r.x : 0.f, std::isfinite(r.y) ? r.y : 0.f, clean(r.w), clean(r.h)};
-}
 
 Size clampSize(Size p, const Limits& l) {
     return {clampTo(clean(p.w), l.min.w, l.max.w), clampTo(clean(p.h), l.min.h, l.max.h)};
@@ -91,53 +90,44 @@ Size preferredOf(Widget& c, Size avail, const Limits& l) {
     return preferredOf(c, avail, l, paramsOf(c).preferred);
 }
 
-struct BoxItem {
-    Widget* w;
-    float pref, lo, hi, size, cross, crossLo, crossHi, stretch, lead, trail, crossLead, crossTrail;
-    // An aspect child's main size at which its ratio box fills the cross room: stretch space
-    // beyond it goes to the other stretch children first (infinite without a ratio).
-    float fill = kInf;
-};
+}  // namespace
 
-std::vector<BoxItem> gatherBox(Widget& self, bool vertical, Size avail) {
-    std::vector<BoxItem> items;
-    for (auto& c : self.children()) {
-        if (!c->visible()) continue;
-        const auto& lp = paramsOf(*c);
-        Limits l = limitsOf(lp);
-        Insets m = cleanInsets(lp.margin);
-        // Measure within the cross extent left after the child's cross margins.
-        Size ca = avail;
-        if (vertical && std::isfinite(ca.w)) ca.w = std::max(0.f, ca.w - m.left - m.right);
-        if (!vertical && std::isfinite(ca.h)) ca.h = std::max(0.f, ca.h - m.top - m.bottom);
-        Size p = preferredOf(*c, ca, l);
-        BoxItem it{};
-        it.w = c.get();
-        it.stretch = clean(lp.stretch);
-        if (vertical) {
-            it.pref = p.h; it.lo = l.min.h; it.hi = l.max.h;
-            it.cross = p.w; it.crossLo = l.min.w; it.crossHi = l.max.w;
-            it.lead = m.top; it.trail = m.bottom; it.crossLead = m.left; it.crossTrail = m.right;
-        } else {
-            it.pref = p.w; it.lo = l.min.w; it.hi = l.max.w;
-            it.cross = p.h; it.crossLo = l.min.h; it.crossHi = l.max.h;
-            it.lead = m.left; it.trail = m.right; it.crossLead = m.top; it.crossTrail = m.bottom;
-        }
-        // A minContent child shrinks no further than its min-content size.
-        it.lo = std::max(it.lo, minContentOf(*c, vertical, ca, l));
-        it.pref = std::max(it.pref, it.lo);
-        if (const float ratio = detail::aspectOf(lp); ratio > 0.f) {
-            const float crossRoom = std::min(vertical ? ca.w : ca.h, it.crossHi);
-            if (std::isfinite(crossRoom))
-                it.fill = std::max({it.lo, it.pref, vertical ? crossRoom / ratio : crossRoom * ratio});
-        }
-        it.size = it.pref;
-        items.push_back(it);
+namespace detail {
+
+BoxItem boxItem(Widget& c, bool vertical, Size avail) {
+    const auto& lp = paramsOf(c);
+    Limits l = limitsOf(lp);
+    Insets m = cleanInsets(lp.margin);
+    // Measure within the cross extent left after the child's cross margins.
+    Size ca = avail;
+    if (vertical && std::isfinite(ca.w)) ca.w = std::max(0.f, ca.w - m.left - m.right);
+    if (!vertical && std::isfinite(ca.h)) ca.h = std::max(0.f, ca.h - m.top - m.bottom);
+    Size p = preferredOf(c, ca, l);
+    BoxItem it{};
+    it.w = &c;
+    it.stretch = clean(lp.stretch);
+    if (vertical) {
+        it.pref = p.h; it.lo = l.min.h; it.hi = l.max.h;
+        it.cross = p.w; it.crossLo = l.min.w; it.crossHi = l.max.w;
+        it.lead = m.top; it.trail = m.bottom; it.crossLead = m.left; it.crossTrail = m.right;
+    } else {
+        it.pref = p.w; it.lo = l.min.w; it.hi = l.max.w;
+        it.cross = p.h; it.crossLo = l.min.h; it.crossHi = l.max.h;
+        it.lead = m.left; it.trail = m.right; it.crossLead = m.top; it.crossTrail = m.bottom;
     }
-    return items;
+    // A minContent child shrinks no further than its min-content size.
+    it.lo = std::max(it.lo, minContentOf(c, vertical, ca, l));
+    it.pref = std::max(it.pref, it.lo);
+    if (const float ratio = detail::aspectOf(lp); ratio > 0.f) {
+        const float crossRoom = std::min(vertical ? ca.w : ca.h, it.crossHi);
+        if (std::isfinite(crossRoom))
+            it.fill = std::max({it.lo, it.pref, vertical ? crossRoom / ratio : crossRoom * ratio});
+    }
+    it.size = it.pref;
+    return it;
 }
 
-void distribute(std::vector<BoxItem>& items, float free) {
+void distributeBox(std::span<BoxItem> items, float free) {
     if (free > 0) {
         // Shares `amount` among the stretch items below `limit`, by weight, again and again as
         // items reach it; returns what no item could take.
@@ -175,34 +165,41 @@ void distribute(std::vector<BoxItem>& items, float free) {
     }
 }
 
+void measureRowHeights(std::span<BoxItem> items, float innerCross) {
+    // A preferred width does not apply here: the height is measured at the resolved width.
+    for (auto& it : items) {
+        const auto& lp = paramsOf(*it.w);
+        if (lp.preferred.h) continue;
+        float crossAvail = std::isfinite(innerCross) ? std::max(0.f, innerCross - it.crossLead - it.crossTrail) : kInf;
+        if (const float ratio = detail::aspectOf(lp); ratio > 0.f) {
+            // The resolved width gives the height, within the cross room and the limits.
+            it.cross = clampTo(std::min(it.size / ratio, crossAvail), it.crossLo, it.crossHi);
+            continue;
+        }
+        it.cross = measuredOf(*it.w, {it.size, crossAvail}, limitsOf(lp)).h;
+    }
+}
+
+}  // namespace detail
+
+namespace {
+
 // Shared by measure() and arrange(): height-for-width. Resolves each item's main size with
-// distribute() (preferred sizes when the main axis is unbounded), then re-measures every Row child
-// without a preferred height at that main size and the cross space to get its cross size.
+// distributeBox() (preferred sizes when the main axis is unbounded), then re-measures every Row
+// child without a preferred height at that main size and the cross space to get its cross size.
 std::vector<BoxItem> resolveBox(Widget& self, bool vertical, Size inner, float gap) {
-    auto items = gatherBox(self, vertical, inner);
-    float innerMain = vertical ? inner.h : inner.w;
-    float innerCross = vertical ? inner.w : inner.h;
+    std::vector<BoxItem> items;
+    for (auto& c : self.children())
+        if (c->visible()) items.push_back(detail::boxItem(*c, vertical, inner));
     if (items.empty()) return items;
+    const float innerMain = vertical ? inner.h : inner.w;
     if (std::isfinite(innerMain)) {
         float used = gap * static_cast<float>(items.size() - 1);
         for (auto& it : items) used += it.pref + it.lead + it.trail;
-        distribute(items, innerMain - used);
+        detail::distributeBox(items, innerMain - used);
     }
     // A Column's children were already measured at the full cross width, so only a Row needs this.
-    // A preferred width does not apply here: the height is measured at the resolved width.
-    if (!vertical) {
-        for (auto& it : items) {
-            const auto& lp = paramsOf(*it.w);
-            if (lp.preferred.h) continue;
-            float crossAvail = std::isfinite(innerCross) ? std::max(0.f, innerCross - it.crossLead - it.crossTrail) : kInf;
-            if (const float ratio = detail::aspectOf(lp); ratio > 0.f) {
-                // The resolved width gives the height, within the cross room and the limits.
-                it.cross = clampTo(std::min(it.size / ratio, crossAvail), it.crossLo, it.crossHi);
-                continue;
-            }
-            it.cross = measuredOf(*it.w, {it.size, crossAvail}, limitsOf(lp)).h;
-        }
-    }
+    if (!vertical) detail::measureRowHeights(items, inner.h);
     return items;
 }
 
@@ -223,29 +220,30 @@ Size measureBoxChildren(Widget& self, bool vertical, Size inner, float spacing) 
 }
 
 void arrangeBoxChildren(Widget& self, bool vertical, Rect room, float spacing, MainAlign align) {
+    const float gap = clean(spacing);
+    auto items = resolveBox(self, vertical, {room.w, room.h}, gap);
+    arrangeBoxItems(self, items, vertical, room, gap, align);
+}
+
+void arrangeBoxItems(Widget& self, std::span<BoxItem> items, bool vertical, Rect room, float gap, MainAlign align) {
+    if (items.empty()) return;
     // Right to left it works on the room reflected about x = 0, so what is centred starts on a whole
     // unit there too. A room without an end has no right side to start from.
     const bool mirror = std::isfinite(room.w) && rtl(self);
     const Rect inner = mirrorIf(mirror, {}, room);
-    const float gap = clean(spacing);
-    auto items = resolveBox(self, vertical, {inner.w, inner.h}, gap);
-    if (items.empty()) return;
     float innerCross = vertical ? inner.w : inner.h;
 
     // What the sizes, margins and gaps leave over: none when the children overflow.
     float free = (vertical ? inner.h : inner.w) - gap * static_cast<float>(items.size() - 1);
     for (const auto& it : items) free -= it.size + it.lead + it.trail;
-    // The float error of those sums: a residue below it is no free space, and a position that
-    // close under a whole unit counts as on it.
-    constexpr float kSlack = 0.01f;
-    free = std::isfinite(free) && free >= kSlack ? free : 0.f;
+    free = std::isfinite(free) && free >= kLayoutSlack ? free : 0.f;
 
     // Center starts the whole group on a whole unit (never before the leading edge), End where
     // it ends at the trailing edge; the children then follow at the exact spacing.
     const float origin = vertical ? inner.y : inner.x;
     const float trailing = origin + (vertical ? inner.h : inner.w);
     float pos = origin;
-    if (free > 0.f && align == MainAlign::Center) pos = std::max(origin, std::floor(origin + free * 0.5f + kSlack));
+    if (free > 0.f && align == MainAlign::Center) pos = std::max(origin, std::floor(origin + free * 0.5f + kLayoutSlack));
     const bool toEnd = free > 0.f && align == MainAlign::End;
     if (toEnd) pos = origin + free;
     const bool between = free > 0.f && align == MainAlign::SpaceBetween;
@@ -266,7 +264,7 @@ void arrangeBoxChildren(Widget& self, bool vertical, Rect room, float spacing, M
             at = trailing - it.trail - it.size;
         } else if (between && i > 0) {
             const float share = free * static_cast<float>(i) / static_cast<float>(items.size() - 1);
-            at = std::max(std::min(std::floor(pos + share + kSlack), pos + free), previousEnd + it.lead);
+            at = std::max(std::min(std::floor(pos + share + kLayoutSlack), pos + free), previousEnd + it.lead);
         }
         Rect out;
         if (aspectOf(lp) > 0.f) {
