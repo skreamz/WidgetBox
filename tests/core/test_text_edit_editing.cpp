@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -895,6 +896,31 @@ TEST_CASE("Enter delivered inside runAsInputEvent submits at the event's end") {
     CHECK(sends.size() == 1);
 }
 
+TEST_CASE("an Enter whose event ends in a throw is not submitted by a later key") {
+    struct Plugin : wb::TextEditPlugin {
+        bool throws = true;
+        bool keyDown(wb::TextEdit& te, const wb::KeyEvent& k) override {
+            if (k.key == Key::Enter) te.insertText("!");
+            return false;
+        }
+        void edited(wb::TextEdit&) override {
+            if (std::exchange(throws, false)) throw std::runtime_error("edited");
+        }
+    };
+    Fixture f;
+    int sends = 0;
+    f.te.setEnterSubmits(true).onSubmit([&] { ++sends; });
+    f.te.addPlugin(std::make_shared<Plugin>());
+    f.focus();
+    CHECK_THROWS_WITH(f.te.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}}), "edited");
+    CHECK(sends == 0);
+    f.type("a");
+    f.key(Key::Left);
+    CHECK(sends == 0);
+    f.key(Key::Enter);
+    CHECK(sends == 1);
+}
+
 TEST_CASE("submitted may remove the editor") {
     Fixture f("bye");
     int sends = 0, later = 0;
@@ -909,6 +935,9 @@ TEST_CASE("submitted may remove the editor") {
     later = 0;
     SUBCASE("through the window") { f.key(Key::Enter); }
     SUBCASE("through a direct call") { f.te.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}}); }
+    SUBCASE("through runAsInputEvent") {
+        f.te.runAsInputEvent([&] { f.te.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}}); });
+    }
     CHECK(sends == 1);
     CHECK(later == 0);
     CHECK(gone);

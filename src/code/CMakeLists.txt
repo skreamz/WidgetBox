@@ -1,6 +1,7 @@
 # widgetbox::code: lexers, incremental highlighting, editing plug-ins and language services for
-# TextEdit, built on its public hooks only. Its sources include widgetbox/... public headers, the
-# standard library and their own files; there is no src/core include path and no platform backend.
+# TextEdit, built on its public hooks, and one private one for the phone keyboard's defaults. Its
+# sources include widgetbox/... public headers, the standard library and their own files; there is
+# no src/core include path and no platform backend.
 include(WidgetBoxEmbed)
 
 # Later tasks add .cpp files here; CONFIGURE_DEPENDS picks them up.

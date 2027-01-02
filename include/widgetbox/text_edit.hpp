@@ -616,11 +616,12 @@ private:
 /// Input plug-ins (TextEditPlugin, added with addPlugin): their keyDown, textInput and pointerDown
 /// hooks see keys, typed text and presses before the TextEdit does and may consume them; edited
 /// and selectionChanged follow the edits and selection changes of input (see TextEditPlugin). The
-/// end of an input event (and of a public edit command, a find-bar or context-menu action) runs,
-/// in order: the plug-ins' edited hooks (when it edited; they may edit), the plug-ins'
+/// end of an input event (and of a public edit command, a find-bar or context-menu action) runs, in
+/// order: the plug-ins' edited hooks (when it edited; they may edit), the plug-ins'
 /// selectionChanged hooks and the selectionChanged signal (when the selections changed), then the
-/// edited signal, and submitted last (after an Enter that submits). Edit API (for plug-ins and hosts): applyEdits, insertText and typeText. Called
-/// inside an input event (from a hook, or from a handler the event runs), their edits are part of
+/// edited signal, and submitted last (after an Enter that submits). Edit API (for plug-ins and
+/// hosts): applyEdits, insertText and typeText. Called inside an input event (from a hook, or from
+/// a handler the event runs), their edits are part of
 /// that event: one edited at its end, and one undo step, since every recorded edit after the
 /// event's first is recorded with EditMerge::Join (so a pairer's ")" after a typed "(" and an
 /// edited hook's edit after Enter join the event's step, while a run of typed letters still merges

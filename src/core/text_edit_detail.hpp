@@ -926,8 +926,8 @@ struct TextEdit::Impl {
     bool selectionHooks();
     // Runs f as an input event of the editor (a public edit command, a find-bar or context-menu
     // action). The outermost one ends it: the edited hooks; with `signalSelection`, when the
-    // selections changed, the selectionChanged hooks and signal; then edited. A nested one leaves
-    // that to the outer event.
+    // selections changed, the selectionChanged hooks and signal; then edited, then submitted (an Enter
+    // that submits). A nested one leaves that to the outer event.
     template <class F>
     void runEvent(bool signalSelection, F&& f);
     // Typed text (cleaned): the textInput hooks, then typing at every selection; `commit` makes

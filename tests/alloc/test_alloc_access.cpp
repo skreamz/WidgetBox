@@ -11,6 +11,7 @@
 #include "reference_hud.hpp"
 #include "test_support.hpp"
 #include "widgetbox/accessibility.hpp"
+#include "widgetbox/binding_button.hpp"
 #include "widgetbox/color_picker.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/date_field.hpp"
@@ -249,6 +250,28 @@ TEST_CASE("a flush with linked labels and no change allocates nothing") {
     CHECK(t.node({c.serial(), 0})->info.name == "A widget label long enough to be on the heap");
     CHECK(t.node({d.serial(), 0})->info.name == "A text of its own long enough to be on the heap");
     ctx.setAccessibilityBridge(nullptr);
+}
+
+TEST_CASE("a binding button's long description allocates nothing") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 100}});
+    auto& col = win.root().add<wb::Column>();
+    auto& b = col.add<wb::BindingButton>(wb::GamepadButton::A);
+    const std::string tip = "A tooltip long enough to need the heap for its characters";
+    const std::string why = "An invalid reason long enough to need the heap for its characters";
+    b.setTooltip(tip);
+    ctx.update(0);
+    for (const bool invalid : {false, true}) {
+        CAPTURE(invalid);
+        if (invalid) b.setInvalidReason(why);
+        wb::AccessInfo info;
+        b.describeAccessibilityInto(info);  // the strings grow once
+        const std::size_t before = wb::test::allocations();
+        for (int i = 0; i < 10; ++i) b.describeAccessibilityInto(info);
+        const std::size_t after = wb::test::allocations();
+        CHECK(after - before == 0);
+        CHECK(info.description == (invalid ? why : tip));
+    }
 }
 
 TEST_CASE("describing a widget with no overrides allocates nothing") {

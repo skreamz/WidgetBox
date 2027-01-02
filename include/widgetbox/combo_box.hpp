@@ -130,9 +130,9 @@ public:
 
     /// TextField::setText, returning this type: emits nothing, and the text is the new commit
     /// baseline, unless a handler of the field's own `changed` or `rejected` sets it as part of the
-    /// user's edit (it then commits with it). An open list showing typed matches is filtered again. It hides TextField::setText,
-    /// which is not virtual: call it through a ComboBox (a call through a TextField& does not
-    /// filter the list again).
+    /// user's edit (it then commits with it). An open list showing typed matches is filtered again.
+    /// It hides TextField::setText, which is not virtual: call it through a ComboBox (a call
+    /// through a TextField& does not filter the list again).
     ComboBox& setText(std::string text);
     /// TextField's selection helpers, returning this type for fluent chains.
     ///@{

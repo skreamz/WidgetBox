@@ -471,8 +471,9 @@ protected:
     /// selection (anchor, caret). A password field gives no value and no selection, only
     /// states.password. Focus focuses it; SetText replaces the whole text as Shortcut+A then a
     /// paste of it would (one undo step, changed; empty text clears the field) and commits it (no
-    /// `submitted`); SetSelection calls setSelection(start, end), clamped to the text. ShowMenu, while the edit menu applies,
-    /// focuses the field, keeping its selection, and opens the menu at the caret. No Activate.
+    /// `submitted`); SetSelection calls setSelection(start, end), clamped to the text. ShowMenu,
+    /// while the edit menu applies, focuses the field, keeping its selection, and opens the menu at
+    /// the caret. No Activate.
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
     /// Text drops (see "Drag and drop" above). With a DropHandler set on the field, they are

@@ -41,6 +41,13 @@ using wb::PointerAction;
 using wb::TextPosition;
 using wb::TextSelection;
 
+// Never inlined, so gcc -O3 does not devirtualize speculatively (see tests/core/test_hud.cpp).
+#if defined(__GNUC__)
+#define WB_TEST_NOINLINE __attribute__((noinline))
+#else
+#define WB_TEST_NOINLINE
+#endif
+
 constexpr float kCell = 8.4f;
 constexpr float kLine = 16.8f;
 constexpr float kX = 8;
@@ -1284,12 +1291,13 @@ constexpr std::string_view kKorean = "\uAC00 \uB098\uB2E4\uB77C\uB9C8 \uBC14";
 // Counts the calls that wrap, with TextOptions::keepKoreanWords and without.
 struct OptionsFont : wb::MonoTestFont {
     int whole = 0, cut = 0;
-    wb::GlyphRun shape(std::string_view s, std::string_view family, float size, float scale,
-                       const wb::TextOptions& o) override {
+    WB_TEST_NOINLINE wb::GlyphRun shape(std::string_view s, std::string_view family, float size, float scale,
+                                        const wb::TextOptions& o) override {
         if (o.wrap) ++(o.keepKoreanWords ? whole : cut);
         return MonoTestFont::shape(s, family, size, scale, o);
     }
-    wb::GlyphRun shapeRunsFor(std::span<const wb::TextRun> runs, float scale, const wb::TextOptions& o) override {
+    WB_TEST_NOINLINE wb::GlyphRun shapeRunsFor(std::span<const wb::TextRun> runs, float scale,
+                                               const wb::TextOptions& o) override {
         if (o.wrap) ++(o.keepKoreanWords ? whole : cut);
         return MonoTestFont::shapeRunsFor(runs, scale, o);
     }
@@ -1502,6 +1510,52 @@ TEST_CASE("an edit inside a Korean word equals a fresh editor") {
                     REQUIRE(c.breakAfter == std::ranges::binary_search(breaks, static_cast<std::uint32_t>(c.end)));
         }
     }
+}
+
+TEST_CASE("Korean text that is composed and undone wraps as a fresh editor's") {
+    // Rows of five cells: whole words make two of them, and three with the letter x in the second word, where
+    // breaks between the letters make two.
+    const std::string head = "\uAC00\uB098\uB2E4 \uB77C", tail = "\uB9C8\uBC14 \uC0AC", x = "\uC544";
+    Reuse r(head + tail, false, true, 5 * kCell + 1 + 2 * kX);
+    for (wb::TextEdit* te : {&r.edited, &r.fresh}) te->setHeightInLines(1, 0);  // measure() counts every row
+    const auto rows = [](wb::TextEdit& te) { return std::lround((te.measure({1e6f, 1e9f}).h - kPadH) / kLine); };
+    const auto compose = [&](const std::string& s) {
+        r.ctx.queueEvent(r.win.id(), wb::TextEditingEvent{s, -1, -1});
+        r.ctx.update(0);
+    };
+    // The editor as it is, and another that has the text it shows.
+    const auto check = [&](const std::string& when, const std::string& shown, long want) {
+        CAPTURE(when);
+        r.fresh.setText(shown);
+        r.ctx.update(0);
+        CHECK(rows(r.edited) == want);
+        CHECK(rows(r.fresh) == want);
+    };
+    r.edited.focus();
+    r.edited.setSelection(caretAt(0, head.size()));
+    r.ctx.update(0);
+    check("before", head + tail, 2);
+    compose(x);
+    check("composing", head + x + tail, 3);
+    r.ctx.setKeepKoreanWords(false);
+    r.ctx.update(0);
+    check("composing, off", head + x + tail, 2);
+    r.ctx.setKeepKoreanWords(true);
+    r.ctx.update(0);
+    check("composing, on again", head + x + tail, 3);
+    compose("");
+    check("cancelled", head + tail, 2);
+    compose(x);
+    r.ctx.queueEvent(r.win.id(), wb::TextInputEvent{x});
+    r.ctx.update(0);
+    REQUIRE(r.edited.text() == head + x + tail);
+    check("committed", head + x + tail, 3);
+    CHECK(r.difference() == "");
+    r.edited.undo();
+    r.ctx.update(0);
+    REQUIRE(r.edited.text() == head + tail);
+    check("undone", head + tail, 2);
+    CHECK(r.difference() == "");
 }
 
 TEST_CASE("a provider that wraps another passes it on") {

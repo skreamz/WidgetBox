@@ -48,8 +48,8 @@
 // the window's pixels for both the window and the screen coordinate types: the window's screen
 // origin needs X11 calls, and Wayland has none. The parent type is relative to the parent's rect.
 //
-// Texts of its own: GetLocalizedRoleName and an action's GetLocalizedName are in the language of the
-// snapshot's strings, and Locale and GetLocale name it (atspiLocale). GetRoleName, GetName and
+// Texts of its own: GetLocalizedRoleName, an action's GetLocalizedName and the max length at the end of
+// a field's Description are in the language of the snapshot's strings, and Locale and GetLocale name it (atspiLocale). GetRoleName, GetName and
 // GetActions keep AT-SPI's own names, which clients compare. A new language comes as a TreeChanged of
 // each window's root, so as a ChildrenChanged.
 //

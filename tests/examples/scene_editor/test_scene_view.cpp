@@ -435,7 +435,7 @@ TEST_CASE("SceneView play mode: text dragged out of a TextField is reported, and
     CHECK(v.node("PlayerName").text == "Player 1");
 }
 
-TEST_CASE("SceneView play mode: a screen reader's text for a TextField is reported at once") {
+TEST_CASE("SceneView play mode: a screen reader's text for a TextField is reported") {
     struct Bridge : wb::AccessibilityBridge {
         void accessibilityEvents(wb::AccessTree&, std::span<const wb::AccessEvent>) override {}
     } bridge;

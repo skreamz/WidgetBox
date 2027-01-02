@@ -7,6 +7,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <type_traits>
 #include <string_view>
 #include <vector>
 
@@ -665,6 +666,15 @@ TEST_CASE_TEMPLATE("a wrapped toggle breaks its text where a wrapped Label does"
     toggle.setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = kSize, .lineHeight = 2.f});
     f.ctx.update(1);
     CHECK(toggle.measure({before + 250, kInf}).h == doctest::Approx(2 * lines));
+    if constexpr (std::is_same_v<T, wb::Switch>) {  // its track is centred on the taller first line
+        toggle.layout().preferred.w = before + 250;
+        toggle.layout().crossAlign = wb::Align::Start;
+        f.ctx.update(1);
+        REQUIRE(toggle.bounds().h == doctest::Approx(2 * lines));
+        const float first = toggle.measure({kInf, kInf}).h;
+        REQUIRE(first > 1.5f * one);
+        CHECK(toggle.thumbRect().center().y == doctest::Approx(toggle.bounds().y + first * 0.5f));
+    }
     toggle.setWrap(false);
     CHECK(toggle.measure({before + 250, kInf}).h == doctest::Approx(one));
 }

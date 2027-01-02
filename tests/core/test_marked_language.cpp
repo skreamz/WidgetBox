@@ -846,7 +846,7 @@ constexpr NotShown kNotShown[] = {
     {"access.action_of", "read by the iOS bridge: tests/native/test_access_map.cpp"},
     {"access.invalid", "read by the iOS bridge: tests/native/test_access_map.cpp"},
     {"access.description_invalid", "read by the iOS bridge: tests/native/test_access_map.cpp"},
-    {"access.name_and_description", "read by the Android bridge: tests/native/test_access_map.cpp"},
+    {"access.name_and_description", "read by every bridge: tests/native/test_access_map.cpp"},
     {"access.max_length", "read by the bridges of Linux, macOS, iOS and Windows: tests/native/test_access_map.cpp"},
     {"access.type.", "read by the Windows bridge: tests/native/test_access_map_desktop.cpp"},
     {"access.role.", "read by the Linux bridge: tests/native/test_access_map_desktop.cpp and test_access_atspi.cpp"},

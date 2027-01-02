@@ -18,6 +18,7 @@
 #include "widgetbox/scale_preset.hpp"
 #include "widgetbox/text_cache.hpp"
 #include "widgetbox/widgets.hpp"
+#include "widgetbox/wrap_row.hpp"
 
 namespace {
 
@@ -873,6 +874,90 @@ TEST_CASE("Korean words that are kept whole shrink as one piece") {
     CHECK(s.size() == doctest::Approx(12));
     s.ctx.setKeepKoreanWords(false);
     CHECK(s.size() == doctest::Approx(20));
+}
+
+TEST_CASE("whole Korean words, shrunk labels, both scales and right to left together") {
+    constexpr wb::Color kShrinks{7, 77, 177, 255}, kPlain{177, 77, 7, 255};
+    const std::string han = "\xED\x95\x9C", word = han + han + han + han + han;
+    struct Drawn {
+        int glyphs = 0;
+        float size = 0, left = 1e9f, right = -1e9f;
+        std::vector<float> tops;
+    };
+    for (const bool wrapRow : {false, true}) {
+        CAPTURE(wrapRow);
+        wb::Context ctx;
+        ctx.setTextScaleSettings({.followSystem = true});
+        ctx.setSystemTextScale(1.5f);
+        ctx.setLayoutDirection(wb::LayoutDirection::RightToLeft);
+        ctx.setKeepKoreanWords(true);
+        auto& win = ctx.createWindow({.size{1000, 600}});
+        win.setDpiScale(1.25f);
+        auto& canvas = win.root().add<wb::Canvas>();
+        wb::Widget& row = wrapRow ? static_cast<wb::Widget&>(canvas.add<wb::WrapRow>())
+                                  : static_cast<wb::Widget&>(canvas.add<wb::Row>());
+        auto& shrinks = row.add<wb::Label>(word).setWrap(true).setShrinkToFit(8);
+        auto& plain = row.add<wb::Label>("abc");
+        shrinks.setStylePatch(wb::StylePatch{.foreground = kShrinks, .padding = wb::Insets{}, .fontSize = 20});
+        plain.setStylePatch(wb::StylePatch{.foreground = kPlain, .padding = wb::Insets{}, .fontSize = 20});
+        plain.layout().minContent = true;  // in the Row the other one gives way
+        // What is drawn in `color`, in layout units: the size is told by a glyph's height.
+        const auto drawn = [&](wb::Color color) {
+            Drawn out;
+            const wb::DrawList& dl = ctx.paintWindow(win);
+            for (const auto& c : dl.commands) {
+                if (c.texture != kGlyphAtlas) continue;
+                for (unsigned q = 0; q + 6 <= c.indexCount; q += 6) {
+                    float y0 = 1e9f, y1 = -1e9f;
+                    if (dl.vertices[dl.indices[c.indexOffset + q]].color != color.packABGR()) continue;
+                    for (unsigned i = q; i < q + 6; ++i) {
+                        const wb::Vertex& v = dl.vertices[dl.indices[c.indexOffset + i]];
+                        out.left = std::min(out.left, v.pos.x / 1.25f);
+                        out.right = std::max(out.right, v.pos.x / 1.25f);
+                        y0 = std::min(y0, v.pos.y);
+                        y1 = std::max(y1, v.pos.y);
+                    }
+                    ++out.glyphs;
+                    out.size = (y1 - y0) / kLineH / 1.25f;
+                    if (std::find(out.tops.begin(), out.tops.end(), y0) == out.tops.end()) out.tops.push_back(y0);
+                }
+            }
+            return out;
+        };
+        // A letter is 18 wide at the full size of 30, so the word is 90 and the plain text 54.
+        const auto place = [&](float w) {
+            row.layout().offsets = wb::Insets{10, 10, 10 + w, 310};
+            ctx.update(0);
+            ctx.update(1);
+        };
+        const auto check = [&](const std::string& when, float size, std::size_t lines) {
+            CAPTURE(when);
+            const Drawn s = drawn(kShrinks), p = drawn(kPlain);
+            CHECK(s.glyphs == 5);
+            CHECK(s.size == doctest::Approx(size).epsilon(0.01));
+            CHECK(s.tops.size() == lines);
+            CHECK(p.glyphs == 3);
+            CHECK(p.size == doctest::Approx(30).epsilon(0.01));
+            CHECK(p.tops.size() == 1);
+            CHECK(s.right == doctest::Approx(row.bounds().x + row.bounds().w).epsilon(0.01));  // it comes first
+            CHECK(s.left >= row.bounds().x - 0.5f);
+            CHECK(p.left >= row.bounds().x - 0.5f);
+        };
+        place(200);
+        check("there is room", 30, 1);
+        // 60 for the word. A WrapRow gives it what it asks for there: three letters a line, so 54.
+        const float less = wrapRow ? 18 : 20;
+        place(wrapRow ? 60.f : 60 + 54.f);
+        check("less room", less, 1);
+        ctx.setKeepKoreanWords(false);
+        ctx.update(0);
+        ctx.update(1);
+        check("off", 30, 2);
+        ctx.setKeepKoreanWords(true);
+        ctx.update(0);
+        ctx.update(1);
+        check("on again", less, 1);
+    }
 }
 
 TEST_CASE("a wrapped label with a line limit shrinks until the limit cuts nothing") {

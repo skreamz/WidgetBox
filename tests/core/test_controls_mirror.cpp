@@ -771,6 +771,14 @@ TEST_CASE("controls mirror: a wrapped toggle has its box at the right of the fir
         check(f, {164, 22, 36, 20}, 156);
         CHECK(s.thumbRect() == Rect{182, 24, 16, 16});
     }
+    {  // the padding's left is at the right
+        Fixture f;
+        auto& s = f.at<wb::Switch>({100, 20, 108, 58}, "abcd ef").setWrap(true);
+        s.setStylePatch("track", {}, patch);
+        s.setStylePatch(wb::StylePatch{.padding = wb::Insets{3, 4, 5, 6}, .fontSize = 20});
+        check(f, {169, 26, 36, 20}, 161);
+        CHECK(s.thumbRect() == Rect{187, 28, 16, 16});
+    }
 }
 
 TEST_CASE("controls mirror: a switch's thumb slides to the left") {

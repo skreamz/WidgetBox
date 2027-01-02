@@ -124,13 +124,14 @@ public:
     TextDirection textDirection() const { return direction_; }
     /// Draws the text smaller when its content box is too small for it, down to a font size of `leastSize`
     /// (layout units, multiplied by Widget::fontFactor as the style's size is). 0, the default, a negative
-    /// value or NaN turns it off, and a size that is not below the style's does nothing. measure() still asks
-    /// for the full size, so only a label that gets less room shrinks; it has the full size again when there is
-    /// room. The size goes down in steps of 0.5 to the largest one that fits: without wrap, every line within
-    /// the width; with wrap, all lines within the height and maxLines(), and no word cut in two. Widths count
-    /// in whole screen pixels, rounded up, as measure() gives them. What doesn't fit at the least size is cut,
-    /// elided or wrapped as set. Rich text shrinks as a whole: every span, prompt and image by the same factor.
-    /// Letter spacing and the text's outline and shadow keep their sizes.
+    /// value or NaN turns it off, and a size that is not below the style's does nothing. measure() still
+    /// asks for the full size, so a label shrinks only when it gets less room, or when the line limit or
+    /// the width would cut its text; it has the full size again when there is room. The size goes down in
+    /// steps of 0.5 to the largest one that fits: without wrap, every line within the width; with wrap, all
+    /// lines within the height and maxLines(), and no word cut in two. Widths count in whole screen pixels,
+    /// rounded up, as measure() gives them. What doesn't fit at the least size is cut, elided or wrapped as
+    /// set. Rich text shrinks as a whole: every span, prompt and image by the same factor. Letter spacing
+    /// and the text's outline and shadow keep their sizes.
     Label& setShrinkToFit(float leastSize);
     /// The least size set by setShrinkToFit (0: off).
     float shrinkToFit() const;
@@ -365,7 +366,7 @@ public:
     /// On: the text breaks into lines at the width left beside the box, as Label::setWrap breaks it
     /// (LayoutParams::minContent keeps the widest word whole), and the widget grows with them. The
     /// box stands beside the first line. In a taller widget the text is centred down, as without wrap;
-    /// lines that do not fit its height are cut at the end. A wrapped text follows Style::lineHeight.
+    /// several lines that do not fit its height are cut at the end. A wrapped text follows Style::lineHeight.
     /// Off, the default: the text ends in an ellipsis where it does not fit. Relayouts when it changes.
     Checkbox& setWrap(bool on) { setWrapImpl(on); return *this; }
     /// Connects fn to toggled.
@@ -415,7 +416,7 @@ public:
     /// On: the text breaks into lines at the width left beside the box, as Label::setWrap breaks it
     /// (LayoutParams::minContent keeps the widest word whole), and the widget grows with them. The
     /// box stands beside the first line. In a taller widget the text is centred down, as without wrap;
-    /// lines that do not fit its height are cut at the end. A wrapped text follows Style::lineHeight.
+    /// several lines that do not fit its height are cut at the end. A wrapped text follows Style::lineHeight.
     /// Off, the default: the text ends in an ellipsis where it does not fit. Relayouts when it changes.
     Radio& setWrap(bool on) { setWrapImpl(on); return *this; }
     Radio& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }

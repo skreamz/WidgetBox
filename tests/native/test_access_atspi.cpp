@@ -447,6 +447,11 @@ TEST_CASE("AT-SPI: a field's description ends with its max length, in the app's 
     REQUIRE_FALSE(path.empty());
     const auto description = [&] { return c.strProperty(path, kAccessible, "Description"); };
     CHECK(description() == "At most 12 characters");
+    field.setMaxLength(20);  // the limit alone
+    rig.frame();
+    CHECK(description() == "At most 20 characters");
+    field.setMaxLength(12);
+    rig.frame();
     CHECK(c.strProperty(kAppPath, kAccessible, "Description").empty());
     field.setInvalidReason("Already taken");
     rig.frame();

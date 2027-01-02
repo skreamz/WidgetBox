@@ -882,6 +882,30 @@ TEST_CASE_TEMPLATE("toggles: in a stretched Row one line and two lines have the 
     CHECK(middle[1] == doctest::Approx(50));
 }
 
+TEST_CASE_TEMPLATE("toggles: a wrapped toggle with a padding of its own on each side", T, wb::Checkbox, wb::Radio,
+                   wb::Switch) {
+    const wb::Size mark = kMark<T>;
+    for (const bool room : {false, true}) {  // 32 more than the two lines need, or none
+        CAPTURE(room);
+        Wrapped<T> f("abcd ef", {3 + mark.w + 8 + 48 + 5, room ? 90.f : 0.f});
+        f.w.setStylePatch(wb::StylePatch{.foreground = kTextColor, .padding = wb::Insets{3, 4, 5, 6}, .fontSize = 20});
+        f.ctx.update(1);
+        CHECK(f.w.bounds().h == doctest::Approx(room ? 90 : 58));
+        const auto box = f.painted(kBoxColor);
+        const auto text = f.painted(kTextColor);
+        REQUIRE(box);
+        REQUIRE(text);
+        const float top = room ? 20 : 4;
+        CHECK(box->x == doctest::Approx(3));
+        CHECK(box->y == doctest::Approx(top + (24 - mark.h) * 0.5f));
+        CHECK(text->x == doctest::Approx(3 + mark.w + 8));
+        CHECK(text->y >= top - 0.01f);
+        CHECK(text->y < top + 24);
+        CHECK(text->y + text->h > top + 24);
+        CHECK(text->y + text->h <= top + 48.01f);
+    }
+}
+
 TEST_CASE("toggles: a wrapped Switch's thumb stays in its track") {
     Wrapped<wb::Switch> f("abcd ef", {36 + 8 + 48, 0});
     REQUIRE(f.w.bounds().h == doctest::Approx(48));

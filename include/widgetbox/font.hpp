@@ -45,7 +45,8 @@ enum class TextDirection : std::uint8_t {
 /// @endcode
 /// It suits a piece of a larger text, and a whole text whose widget reads right to left. When the
 /// widget shows nothing but such text, setTextDirection(TextDirection::LeftToRight) on it is enough,
-/// and leaves the text as it is.
+/// and leaves the text as it is. Neither keeps the order of signs beside a Hebrew or Arabic letter inside
+/// the piece itself.
 ///
 /// For text that is shown, such as a label's: don't use it for the text of a field, or for text that is
 /// parsed or compared later. The marks (U+2066 and U+2069) take no room, but they are part of the text: a
