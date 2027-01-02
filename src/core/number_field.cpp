@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -330,7 +331,9 @@ void NumberField::commitEntry() {
         showValue();
         return;
     }
+    const std::weak_ptr<int> token = alive_;
     runSession(v);
+    if (!token.expired() && !removalPendingFor(*this)) emitCommitted();
 }
 
 void NumberField::stepBy(double delta) {
@@ -402,31 +405,17 @@ void NumberField::deferEnd() {
 }
 
 void NumberField::afterLayout() {
-    TextField::afterLayout();
     followRegion();
-    // A throwing handler below must not strand what is still owed: ask again.
-    struct Again {
-        NumberField& f;
-        bool held = false;  // asked for when the popup closes, not before
-        ~Again() {
-            if (f.endOwed_ || (f.commitOwed_ && !held)) f.requestAfterLayout();
+    if (std::exchange(endOwed_, false)) {
+        // A throwing handler must not strand the commit a blur owes: ask again.
+        try {
+            editEnded.emit(true);
+        } catch (...) {
+            if (commitOwed_) requestAfterLayout();
+            throw;
         }
-    } again{*this};
-    if (endOwed_) {
-        endOwed_ = false;
-        editEnded.emit(true);
     }
-    // A blur's commit; focus regained since leaves the entry to the next commit. With the focus in the
-    // field's menu, the entry goes on.
-    again.held = commitOwed_ && !hasFocus() && internalFocusHeld();
-    if (again.held) return;
-    if (std::exchange(commitOwed_, false) && !hasFocus()) commitEntry();
-}
-
-void NumberField::internalCommandEdited() {
-    if (hasFocus()) return;
-    commitOwed_ = true;
-    requestAfterLayout();
+    TextField::afterLayout();  // last: a blur's commit is a session after that one
 }
 
 // --- Input ------------------------------------------------------------------------------------
@@ -464,9 +453,6 @@ bool NumberField::handleEvent(const Event& e) {
 
 bool NumberField::handleKey(const KeyEvent& k) {
     switch (k.key) {
-    case Key::Enter:
-        if (!k.repeat) commitEntry();
-        return false;  // TextField emits submitted with the text now shown
     case Key::Escape:
         if (keySessionStranded()) {  // a key session a throwing handler left open: cancel it
             endKeySession(false);
@@ -562,10 +548,7 @@ void NumberField::focusChanged(bool gained) {
         endOwed_ = true;
         requestAfterLayout();
     }
-    if (!gained && text() != shown_) {  // no user code here: the commit runs in afterLayout()
-        commitOwed_ = true;
-        requestAfterLayout();
-    }
+    if (!gained && text() != shown_) oweCommit();  // also an entry from TextField::setText
     if (!gained && regionOutdated()) requestAfterLayout();  // a composition kept the old text
 }
 
@@ -749,10 +732,6 @@ bool NumberField::performAccessibilityAction(AccessAction action, const AccessAr
         stepBy(action == AccessAction::Increment ? unit : -unit);
         return true;
     }
-    case AccessAction::SetText:
-        if (!TextField::performAccessibilityAction(action, args)) return false;
-        commitEntry();  // as Enter: evaluates the entry, or reverts it
-        return true;
     default: return TextField::performAccessibilityAction(action, args);
     }
 }

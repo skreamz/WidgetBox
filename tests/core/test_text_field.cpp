@@ -1267,3 +1267,226 @@ TEST_CASE("a password field's double click selects all") {
     f.click(onBig + 2);
     CHECK(f.tf.selectedText() == "big");
 }
+
+// ---- committed ---------------------------------------------------------------------------------
+
+namespace {
+
+// Fixture, recording what it commits and submits, in order.
+struct CommitFixture : Fixture {
+    std::vector<std::string> log;
+
+    explicit CommitFixture(std::string text = {}) : Fixture(std::move(text)) {
+        tf.onCommit([this](const std::string& s) { log.push_back("commit:" + s); })
+            .onSubmit([this](const std::string& s) { log.push_back("submit:" + s); });
+    }
+    void focusField() {
+        tf.focus();
+        tf.setSelection(tf.text().size(), tf.text().size());
+        ctx.update(0);
+        REQUIRE(tf.hasFocus());
+    }
+    void leave() {
+        other.focus();
+        ctx.update(0);
+    }
+};
+
+using Log = std::vector<std::string>;
+
+}  // namespace
+
+TEST_CASE("Enter emits committed, when the text differs, and then submitted") {
+    CommitFixture f("a");
+    f.focusField();
+    f.key(Key::Enter);
+    CHECK(f.log == Log{"submit:a"});
+    f.type("b");
+    CHECK(f.log.size() == 1);
+    f.key(Key::Enter);
+    f.key(Key::Enter);
+    CHECK(f.log == Log{"submit:a", "commit:ab", "submit:ab", "submit:ab"});
+}
+
+TEST_CASE("Enter then blur commits once") {
+    CommitFixture f;
+    f.focusField();
+    f.type("x");
+    SUBCASE("the focus moved by the app") {
+        f.key(Key::Enter);
+        f.leave();
+    }
+    SUBCASE("ReturnAction::Next") {
+        f.tf.setReturnAction(wb::ReturnAction::Next);
+        f.key(Key::Enter);
+    }
+    SUBCASE("ReturnAction::Done") {
+        f.tf.setReturnAction(wb::ReturnAction::Done);
+        f.key(Key::Enter);
+    }
+    CHECK_FALSE(f.tf.hasFocus());
+    CHECK(f.log == Log{"commit:x", "submit:x"});
+}
+
+TEST_CASE("a blur commits in the update it happens in, and only once") {
+    CommitFixture f;
+    f.focusField();
+    f.type("x");
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{Key::Tab, true, false, {}});
+    f.ctx.update(0);
+    CHECK_FALSE(f.tf.hasFocus());
+    CHECK(f.log == Log{"commit:x"});
+    f.focusField();
+    f.leave();
+    CHECK(f.log.size() == 1);
+    // No user code inside the focus change itself.
+    f.focusField();
+    f.type("y");
+    f.other.focus();
+    CHECK(f.log.size() == 1);
+    f.ctx.update(0);
+    CHECK(f.log == Log{"commit:x", "commit:xy"});
+}
+
+TEST_CASE("the focus back before the layout goes on with the edit") {
+    CommitFixture f;
+    f.focusField();
+    f.type("x");
+    f.other.focus();
+    f.tf.focus();
+    f.ctx.update(0);
+    CHECK(f.log.empty());
+    f.leave();
+    CHECK(f.log == Log{"commit:x"});
+}
+
+TEST_CASE("an edit undone back to the last commit commits nothing") {
+    CommitFixture f("a");
+    f.focusField();
+    f.type("b");
+    SUBCASE("undo") { f.key(Key::Z, ctrl()); }
+    SUBCASE("Backspace") { f.key(Key::Backspace); }
+    REQUIRE(f.tf.text() == "a");
+    f.leave();
+    CHECK(f.log.empty());
+    f.focusField();
+    f.key(Key::Enter);
+    CHECK(f.log == Log{"submit:a"});
+}
+
+TEST_CASE("text set from code is no edit to commit") {
+    CommitFixture f("a");
+    f.focusField();
+    f.type("b");
+    f.tf.setText("c");
+    f.leave();
+    CHECK(f.log.empty());
+    f.focusField();
+    f.type("d");
+    f.other.focus();
+    f.tf.setText("e");  // before the blur's commit
+    f.ctx.update(0);
+    CHECK(f.log.empty());
+    f.focusField();
+    f.key(Key::Backspace);
+    f.leave();
+    CHECK(f.log == Log{"commit:"});
+}
+
+TEST_CASE("a read-only field commits nothing") {
+    CommitFixture f;
+    f.focusField();
+    f.type("x");
+    f.tf.setReadOnly(true);
+    f.key(Key::Enter);
+    f.leave();
+    CHECK(f.log == Log{"submit:x"});
+    CHECK(f.tf.text() == "x");
+}
+
+TEST_CASE("setText inside committed is the new baseline") {
+    CommitFixture f;
+    f.tf.onCommit([&](const std::string& s) { f.tf.setText("[" + s + "]"); });
+    f.focusField();
+    f.type("x");
+    SUBCASE("Enter, and submitted has the new text") {
+        f.key(Key::Enter);
+        CHECK(f.log == Log{"commit:x", "submit:[x]"});
+        f.leave();
+        CHECK(f.log.size() == 2);
+    }
+    SUBCASE("blur") {
+        f.leave();
+        f.focusField();
+        f.leave();
+        CHECK(f.log == Log{"commit:x"});
+    }
+    CHECK(f.tf.text() == "[x]");
+}
+
+TEST_CASE("committed may remove the field, and submitted then doesn't fire") {
+    enum class End { Enter, DirectEnter, Blur };
+    for (const bool parent : {false, true})
+        for (const End end : {End::Enter, End::DirectEnter, End::Blur}) {
+            CAPTURE(parent);
+            CAPTURE(static_cast<int>(end));
+            CommitFixture f;
+            bool gone = false;
+            f.tf.destroyed.connect([&] { gone = true; });
+            f.tf.onCommit([&](const std::string&) {
+                if (parent) f.col.remove();
+                else f.tf.remove();
+            });
+            f.focusField();
+            f.type("x");
+            switch (end) {
+            case End::Enter: f.key(Key::Enter); break;
+            case End::DirectEnter: f.tf.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}}); break;
+            case End::Blur:
+                f.win.clearFocus();
+                f.ctx.update(0);
+                break;
+            }
+            CHECK(gone);
+            CHECK(f.log == Log{"commit:x"});
+            f.ctx.update(0);
+        }
+}
+
+TEST_CASE("committed may hide or disable the field") {
+    CommitFixture f;
+    SUBCASE("hide") {
+        f.tf.onCommit([&](const std::string&) { f.tf.setVisible(false); });
+    }
+    SUBCASE("disable") {
+        f.tf.onCommit([&](const std::string&) { f.tf.setEnabled(false); });
+    }
+    f.focusField();
+    f.type("x");
+    f.key(Key::Enter);
+    f.ctx.update(0);
+    CHECK_FALSE(f.tf.hasFocus());
+    CHECK(f.log == Log{"commit:x", "submit:x"});
+}
+
+TEST_CASE("a field that is removed while focused commits nothing") {
+    CommitFixture f;
+    f.focusField();
+    f.type("x");
+    f.tf.remove();
+    f.ctx.update(0);
+    CHECK(f.log.empty());
+}
+
+TEST_CASE("an edit without the focus commits in the next update") {
+    CommitFixture f("a");
+    f.platform.clipboard = "b";
+    f.tf.paste();
+    CHECK(f.log.empty());
+    f.ctx.update(0);
+    CHECK(f.log == Log{"commit:ab"});
+    f.tf.undo();
+    f.tf.redo();
+    f.ctx.update(0);
+    CHECK(f.log.size() == 1);
+}

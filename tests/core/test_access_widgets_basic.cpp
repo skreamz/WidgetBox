@@ -720,6 +720,34 @@ TEST_CASE("SetText on a TextField is one undo step") {
     CHECK(t.text() == "replaced");
 }
 
+TEST_CASE("SetText on a TextField commits, with and without the focus") {
+    Fixture f;
+    auto& t = f.col.add<wb::TextField>("abc");
+    std::vector<std::string> commits;
+    int submits = 0;
+    t.onCommit([&](const std::string& s) { commits.push_back(s); }).onSubmit([&](const std::string&) { ++submits; });
+    f.frame();
+    f.activate();
+    wb::AccessArgs set;
+    set.text = "one";
+    CHECK(f.act(t, AccessAction::SetText, set));
+    f.frame();
+    CHECK(commits == std::vector<std::string>{"one"});
+    CHECK(f.act(t, AccessAction::SetText, set));  // the same text
+    f.frame();
+    CHECK(commits.size() == 1);
+    t.focus();
+    set.text = "two";
+    CHECK(f.act(t, AccessAction::SetText, set));
+    f.frame();
+    CHECK(t.hasFocus());
+    CHECK(commits == std::vector<std::string>{"one", "two"});
+    f.win.clearFocus();
+    f.frame();
+    CHECK(commits.size() == 2);
+    CHECK(submits == 0);
+}
+
 TEST_CASE("NumberField exposes role name value states and actions") {
     Fixture f;
     auto& n = f.col.add<wb::NumberField>(2);

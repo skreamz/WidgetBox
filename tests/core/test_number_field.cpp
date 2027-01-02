@@ -979,3 +979,69 @@ TEST_CASE("a double click on a NumberField without focus keeps the whole number 
         }
     }
 }
+
+TEST_CASE("a NumberField emits committed after its session, for a typed entry that changed the value") {
+    Fixture f;
+    std::vector<std::string> log;
+    f.nf.onEditBegun([&] { log.push_back("begun"); })
+        .onValueChanged([&](double) { log.push_back("value"); })
+        .onEditEnded([&](bool) { log.push_back("ended"); })
+        .onCommit([&](const std::string& s) { log.push_back("commit:" + s); })
+        .onSubmit([&](const std::string& s) { log.push_back("submit:" + s); });
+    const auto enter = [&](const char* s) {
+        f.nf.focus();
+        f.nf.selectAll();
+        f.type(s);
+    };
+    SUBCASE("Enter, then blur") {
+        enter("1+2");
+        f.key(Key::Enter);
+        f.other.focus();
+        f.ctx.update(0);
+        CHECK(log == std::vector<std::string>{"begun", "value", "ended", "commit:3", "submit:3"});
+    }
+    SUBCASE("blur") {
+        enter("1+2");
+        f.other.focus();
+        f.ctx.update(0);
+        CHECK(log == std::vector<std::string>{"begun", "value", "ended", "commit:3"});
+    }
+    SUBCASE("the same value in other words, and no number") {
+        enter("0+0");
+        f.key(Key::Enter);
+        enter("1+");
+        f.key(Key::Enter);
+        CHECK(log == std::vector<std::string>{"submit:0", "submit:0"});
+    }
+    SUBCASE("the value an entry shows, set meanwhile") {
+        enter("7");
+        f.nf.setValue(7);
+        f.other.focus();
+        f.ctx.update(0);
+        CHECK(log.empty());
+    }
+    SUBCASE("steps and scrubs") {
+        f.nf.focus();
+        f.key(Key::Up);
+        f.other.focus();
+        f.ctx.update(0);
+        f.nf.beginScrub();
+        f.nf.scrubBy(500, {});
+        f.nf.endScrub(true);
+        f.ctx.update(0);
+        CHECK(log == std::vector<std::string>{"begun", "value", "ended", "begun", "value", "ended"});
+    }
+    SUBCASE("removed by editEnded") {
+        f.nf.onEditEnded([&](bool) { f.nf.remove(); });
+        enter("4");
+        SUBCASE("through the window") { f.key(Key::Enter); }
+        SUBCASE("through a direct call") { f.nf.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}}); }
+        CHECK(log == std::vector<std::string>{"begun", "value", "ended"});
+    }
+    SUBCASE("removed by committed") {
+        f.nf.onCommit([&](const std::string&) { f.nf.remove(); });
+        enter("4");
+        f.key(Key::Enter);
+        CHECK(log == std::vector<std::string>{"begun", "value", "ended", "commit:4"});
+    }
+}

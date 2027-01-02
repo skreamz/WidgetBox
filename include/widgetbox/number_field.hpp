@@ -97,6 +97,7 @@ struct NumberText;  // the text as an entry or a value (src/core/number_text.hpp
 /// - Enter, Tab-away and blur commit: the text is evaluated (an expression: + - * /, parentheses,
 ///   one sign per operand); a result is rounded, snapped and clamped, and when it differs from
 ///   the value (or the field is mixed) it is one session: editBegun, valueChanged, editEnded(true).
+///   TextField::committed follows it, with the text then shown; nothing else a NumberField does emits it.
 ///   Text that does not evaluate (an empty entry included) reverts to the formatted value (the
 ///   empty mixed display while mixed) with no signal. Enter commits before `submitted` fires (with
 ///   the new text). Blur commits from afterLayout() in the same update (focus changes run no
@@ -208,6 +209,11 @@ public:
         changed.connect(std::move(fn));
         return *this;
     }
+    /// Connects fn to TextField::committed: a typed entry changed the value (after editEnded).
+    NumberField& onCommit(std::function<void(const std::string&)> fn) {
+        committed.connect(std::move(fn));
+        return *this;
+    }
     /// Connects fn to TextField::submitted.
     NumberField& onSubmit(std::function<void(const std::string&)> fn) {
         submitted.connect(std::move(fn));
@@ -268,9 +274,6 @@ protected:
     /// is not emitted (an app that acts on Enter does not act on a screen reader's SetText).
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
-    /// @cond WB_INTERNAL
-    void internalCommandEdited() override;
-    /// @endcond
 
 private:
     friend class DragLabel;
@@ -306,6 +309,7 @@ private:
     std::string internalTextForm() const override;
     std::string internalTextFormNow() const override;
     void internalSetTextForm(const std::string& form) override;
+    void internalCommitText() override { commitEntry(); }
     /// @endcond
     /// Takes the region's separator for shown_; an entry keeps the one it was typed with.
     void takePoint(bool entry);
@@ -318,7 +322,7 @@ private:
     /// Ends a stranded key session: editEnded(commit), restoring the value before it first when
     /// not committed (valueChanged).
     void endKeySession(bool commit);
-    /// Evaluates the typed entry and applies it (Enter, blur).
+    /// Evaluates the typed entry and applies it (Enter, blur). User code, which may destroy the field.
     void commitEntry();
     /// Up/Down/PageUp/PageDown.
     void stepBy(double delta);
@@ -354,7 +358,6 @@ private:
     bool inSession_ = false;   ///< runSession is emitting
     double keyStart_ = 0;      ///< the value before the key session
     bool endOwed_ = false;     ///< editEnded(true), from afterLayout()
-    bool commitOwed_ = false;  ///< a blur's commit, from afterLayout()
     std::optional<Press> press_;
 };
 

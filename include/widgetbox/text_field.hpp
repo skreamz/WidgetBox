@@ -70,13 +70,23 @@ enum class ReturnAction : std::uint8_t {
 ///   PlatformBackend clipboard (without a platform none of the three does anything); +Z undoes,
 ///   +Shift+Z redoes. Pasting empty text, or exactly the selected text, is no edit (the latter
 ///   moves the caret to the selection's end).
-/// - Enter emits `submitted` and inserts nothing; a repeat (Enter held) does not submit again.
-///   Then the return action applies (setReturnAction: Next moves focus on, Done clears it).
+/// - Enter commits the edit (see "Committing" below), then emits `submitted`, and inserts nothing; a
+///   repeat (Enter held) does not submit again. Then the return action applies (setReturnAction: Next
+///   moves focus on, Done clears it).
 /// - Escape, Tab, Up, Down, PageUp and PageDown are never consumed (they bubble, and the window
 ///   navigates). Gamepad input is not consumed either.
 /// - A, C, V, X, Z and Space with Alt and neither Ctrl nor Super are not consumed either (a menu
 ///   bar mnemonic or an Alt binding may use them); the text they type, if any, still arrives as
 ///   a TextInputEvent. Plain, Shift and shortcut presses of them are consumed.
+///
+/// Committing: `committed` reports a finished edit, once. Enter emits it, before `submitted`, and so does a
+/// lost focus (from afterLayout() in the same update: focus changes run no user code), when the text
+/// differs from what it was at the last `committed` or setText. So an edit taken back commits nothing, nor
+/// does a read-only field, nor a focused field that is removed. An edit made without the focus (the edit
+/// commands, a selection dragged out) commits as a lost focus does, and the accessibility SetText at once.
+/// Handlers may remove the field: `submitted` then doesn't follow. A ComboBox and a NumberField have rules
+/// of their own for what they commit.
+///
 /// Undo keeps kUndoLimit steps; a run of consecutive typed insertions is one step. Any other edit,
 /// a caret move or a click ends the run.
 ///
@@ -120,7 +130,7 @@ enum class ReturnAction : std::uint8_t {
 /// while the field is disabled or cannot take focus, and after setEditMenu(false): the field's own, or
 /// else its ancestors' menus then open, as over any widget (a right-click still focuses the field and
 /// places the caret). While a menu, or another popup anchored at the field, has the focus, the field
-/// counts as still being edited: a NumberField, a ComboBox, a DateField and the editors of the item
+/// counts as still being edited: it commits nothing, a NumberField, a DateField and the editors of the item
 /// views and the PropertyGrid keep the typed entry open, and a ComboBox its list. They commit it once
 /// the focus is anywhere else, whether the popup closed or stays open; back in the field, the entry
 /// goes on. `blurred` still fires when the focus goes to the popup.
@@ -193,7 +203,7 @@ public:
     ~TextField() override;
 
     /// Cleans the text, puts the caret at the end with no selection, and clears the undo history.
-    /// Emits nothing.
+    /// Emits nothing, and a later commit compares with it (see "Committing" above).
     TextField& setText(std::string text);
     const std::string& text() const { return text_; }
     /// Shown while the text is empty (default empty).
@@ -231,8 +241,8 @@ public:
     /// The edit commands, for an app's own buttons and menus. Each does what its shortcut key does in
     /// the focused field, also without the focus: it goes through the max length, the filter and the
     /// validator, and `changed` (or `rejected`) fires. None does anything while the field is disabled or
-    /// an input method composes. A NumberField, a ComboBox or a DateField without the focus commits
-    /// the new text as a lost focus does. Their handlers may remove the field.
+    /// an input method composes. A field without the focus commits the new text as a lost focus does.
+    /// Their handlers may remove the field.
     ///@{
     /// Puts the selected text on the platform clipboard. Nothing without a selection or a platform,
     /// or in password mode.
@@ -267,6 +277,11 @@ public:
     /// Connects fn to changed.
     TextField& onChange(std::function<void(const std::string&)> fn) {
         changed.connect(std::move(fn));
+        return *this;
+    }
+    /// Connects fn to committed.
+    TextField& onCommit(std::function<void(const std::string&)> fn) {
+        committed.connect(std::move(fn));
         return *this;
     }
     /// Connects fn to submitted.
@@ -393,6 +408,9 @@ public:
     /// Fires with the new text after each user edit (typing, deletion, cut, paste, undo, redo),
     /// never from setText.
     Signal<const std::string&> changed;
+    /// The edit is finished: fires with the text on Enter, before `submitted`, or once the focus has left,
+    /// when it differs from the last commit or setText (see "Committing" above).
+    Signal<const std::string&> committed;
     /// Fires with the text when Enter is pressed.
     Signal<const std::string&> submitted;
     /// Fires once for each user edit the max length, the input filter or the validator refused
@@ -434,9 +452,9 @@ protected:
     bool dismissTouchSelection(const KeyEvent& k);
     void touchHeld(const PointerEvent& e) override;
     /// Touch selection and the edit menu follow the field: windowChanged hides the selection and moves
-    /// the overlay widgets of both along, and afterLayout re-places the handles and the edit bar. A
-    /// subclass that overrides either calls TextField::windowChanged(old) or TextField::afterLayout()
-    /// (not Widget's), or loses them.
+    /// the overlay widgets of both along, and afterLayout re-places the handles and the edit bar, and
+    /// commits what a lost focus left. A subclass that overrides either calls
+    /// TextField::windowChanged(old) or TextField::afterLayout() (not Widget's), or loses them.
     void windowChanged(Window* old) override;
     void afterLayout() override;
     /// The edit menu for the field itself, while it applies (see "Context menu" above), and nothing of
@@ -445,8 +463,8 @@ protected:
     /// AccessRole TextField, named by label(), else the placeholder; the value text() with the
     /// selection (anchor, caret). A password field gives no value and no selection, only
     /// states.password. Focus focuses it; SetText replaces the whole text as Shortcut+A then a
-    /// paste of it would (one undo step, changed; empty text clears the field); SetSelection
-    /// calls setSelection(start, end), clamped to the text. ShowMenu, while the edit menu applies,
+    /// paste of it would (one undo step, changed; empty text clears the field) and commits it (no
+    /// `submitted`); SetSelection calls setSelection(start, end), clamped to the text. ShowMenu, while the edit menu applies,
     /// focuses the field, keeping its selection, and opens the menu at the caret. No Activate.
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
@@ -465,7 +483,7 @@ protected:
     ///@}
     /// @cond WB_INTERNAL
     /// An edit command that came from no key (the edit menu, the touch bar, the app) changed the text:
-    /// a subclass does what it does after a key that edits, or what it owes without the focus.
+    /// a subclass does what it does after a key that edits.
     virtual void internalCommandEdited() {}
     /// Whether the focus is in a popup anchored at the field, such as its edit menu: the user is still
     /// at the field, and what its lost focus owes waits. Then afterLayout() runs again when the focus
@@ -482,6 +500,10 @@ private:
     virtual std::string internalTextFormNow() const { return {}; }
     /// Reads the text, and filters what is typed, in `form` from now on. No user code; the text stays.
     virtual void internalSetTextForm(const std::string& form) { (void)form; }
+    /// Ends the user's edit, for Enter, a lost focus and the accessibility SetText: emits `committed` when
+    /// the text is an edit. User code, which may destroy the field. A subclass with rules of its own for
+    /// what it commits overrides it, and emits through emitCommitted().
+    virtual void internalCommitText();
     /// @endcond
     struct FormChange;  ///< the form of an edit not accepted yet, text_field.cpp
     struct TouchHost;  ///< the touch selection's host (detail::TouchSelectionHost), text_field.cpp
@@ -623,6 +645,10 @@ private:
     /// Ends the hold's drag where it is (no show); the one place holdDrag_ is cleared.
     void stopHoldDrag();
     void emitChanged();
+    /// Makes the text the baseline, then emits `committed`. The field may be gone after it.
+    void emitCommitted();
+    /// afterLayout() commits the text, unless the field has the focus by then.
+    void oweCommit();
     /// UiFeedback::Error, then `rejected` (the caller's dispatch scope keeps this alive).
     void emitRejected();
     void ensureCaretVisible();
@@ -645,6 +671,8 @@ private:
 
     std::string text_;
     std::string placeholder_;
+    std::string baseline_;     ///< the text at the last setText or `committed`
+    bool commitOwed_ = false;  ///< oweCommit()
     bool password_ = false;
     bool readOnly_ = false;
     TextDirection direction_ = TextDirection::Auto;
@@ -653,7 +681,7 @@ private:
     bool autocorrect_ = true;
     std::optional<ReturnKey> returnKey_;
     ReturnAction returnAction_ = ReturnAction::Submit;
-    /// Expires with the field: Enter's return action checks it after the submitted handlers.
+    /// Expires with the field: Enter checks it after the committed and the submitted handlers.
     std::shared_ptr<int> alive_ = std::make_shared<int>(0);
     std::size_t maxLength_ = 0;
     std::function<bool(char32_t)> filter_;
@@ -739,6 +767,7 @@ private:
     /// double click that goes on from it selects all again.
     void pressSelectedAll(Vec2 pos, int clicks) { lastPress_ = LastPress{pos, clicks, 1, true}; }
     friend class NumberField;
+    friend class ComboBox;
     /// A touch whose Down focused the field: the caret goes where it lifts (cleared by Cancel).
     bool tapPending_ = false;
     PointerType tapType_ = PointerType::Touch;

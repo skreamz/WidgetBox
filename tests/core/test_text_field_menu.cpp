@@ -1495,3 +1495,52 @@ TEST_CASE("text field menu: a field that is never right-clicked makes no menu") 
     r.ptr(PointerAction::Up, r.at(f, 1), 0, PointerType::Touch);
     CHECK(r.menus() == 0);
 }
+
+TEST_CASE("text field menu: the edit menu is no blur") {
+    Rig r;
+    auto& f = r.put<TextField>();
+    Strings committed;
+    f.onCommit([&](const std::string& s) { committed.push_back(s); });
+    f.focus();
+    r.type("ab");
+    r.platform.clipboard = "c";
+    r.rightClick(f, 2);
+    REQUIRE(r.menu());
+    CHECK_FALSE(f.hasFocus());
+    CHECK(committed.empty());
+    SUBCASE("Paste goes on with the edit") {
+        r.choose("Paste");
+        CHECK(f.hasFocus());
+        CHECK(committed.empty());
+        r.other.focus();
+        r.update();
+        CHECK(committed == Strings{"abc"});
+    }
+    SUBCASE("the focus goes elsewhere from it") {
+        r.other.focus();
+        r.update();
+        r.key(Key::Escape);
+        CHECK(r.menu() == nullptr);
+        CHECK(committed == Strings{"ab"});
+    }
+    SUBCASE("the field is removed") {
+        f.remove();
+        r.update();
+        CHECK(committed.empty());
+    }
+}
+
+TEST_CASE("text field menu: an app's popup at the field is no blur, and leaving it commits") {
+    Rig r;
+    auto& f = r.put<TextField>();
+    Strings committed;
+    f.onCommit([&](const std::string& s) { committed.push_back(s); });
+    f.focus();
+    r.type("ab");
+    AtField at(r, f, false);
+    CHECK_FALSE(f.hasFocus());
+    CHECK(committed.empty());
+    r.other.focus();
+    r.update();
+    CHECK(committed == Strings{"ab"});
+}

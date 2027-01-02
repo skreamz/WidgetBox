@@ -15,6 +15,7 @@
 #include "widgetbox/input_filter.hpp"
 #include "widgetbox/item_model.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/number_field.hpp"
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/text_document.hpp"
 #include "widgetbox/text_edit.hpp"
@@ -221,6 +222,38 @@ TEST_CASE("text drag: between widgets it copies, and Ctrl copies within one") {
     f.ctx.update(0);
     f.dragDrop(Fixture::mid(f.a, 1), Fixture::stop(f.a, 7), ctrl());
     CHECK(f.a.text() == "abc defabc");
+}
+
+TEST_CASE("text drag: a field whose text a drag moved out commits without the focus") {
+    Fixture f;
+    std::vector<std::string> commits;
+    auto& n = f.col.add<wb::NumberField>(1234);
+    f.ctx.update(0);
+    f.b.onCommit([&](const std::string& s) { commits.push_back("b:" + s); });
+    n.onCommit([&](const std::string& s) { commits.push_back("n:" + s); });
+    f.plain.setDropHandler({.over = [](const wb::DragEvent&) { return DropAction::Move; },
+                            .drop =
+                                [&](const wb::DragEvent&, DropAction) {
+                                    f.win.clearFocus();
+                                    return true;
+                                }});
+    SUBCASE("TextField") {
+        f.b.setText("hello world");
+        f.b.focus();
+        f.b.setSelection(0, 6);
+        f.ctx.update(0);
+        f.dragDrop(Fixture::mid(f.b, 1), f.plain.bounds().center());
+        CHECK(f.b.text() == "world");
+        CHECK(commits == std::vector<std::string>{"b:world"});
+    }
+    SUBCASE("NumberField") {
+        n.focus();
+        n.setSelection(0, 2);
+        f.ctx.update(0);
+        f.dragDrop(Fixture::mid(n, 1), f.plain.bounds().center());
+        CHECK(n.value() == 34);
+        CHECK(commits == std::vector<std::string>{"n:34"});
+    }
 }
 
 TEST_CASE("text drag: the source deletes its selection after a Move to another widget, as one undo step") {

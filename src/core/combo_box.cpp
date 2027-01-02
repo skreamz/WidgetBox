@@ -91,9 +91,7 @@ private:
 }  // namespace detail
 
 ComboBox::ComboBox(std::vector<std::string> items, std::string text)
-    : TextField(std::move(text)), items_(std::move(items)) {
-    baseline_ = this->text();
-}
+    : TextField(std::move(text)), items_(std::move(items)) {}
 
 // Runs inside Widget::teardown's dispatch scope, so the removal is deferred.
 ComboBox::~ComboBox() { dropList(); }
@@ -155,7 +153,6 @@ ComboBox& ComboBox::setCurrentIndex(std::optional<std::size_t> index) {
 
 ComboBox& ComboBox::setText(std::string text) {
     TextField::setText(std::move(text));
-    baseline_ = this->text();
     if (isOpen() && filtered_) refilter();
     return *this;
 }
@@ -271,29 +268,21 @@ void ComboBox::chooseRow(std::size_t row) {
         if (row >= shown_.size() || shown_[row] != index || index >= items_.size() || readOnly()) return;
     }
     TextField::setText(items_[index]);
-    baseline_ = text();
     // Read before itemChosen's handlers run: they may set another text.
-    const std::string chosen = baseline_;
+    const std::string chosen = text();
     close();
     itemChosen.emit(index);
     committed.emit(chosen);
 }
 
-void ComboBox::commitText() {
-    if (text() == baseline_) return;
-    if (readOnly()) {  // an entry typed before the field became read-only is dropped
-        TextField::setText(baseline_);
-        return;
-    }
-    if (!customText_ && !currentIndex()) {
-        TextField::setText(baseline_);
-        return;
-    }
+void ComboBox::internalCommitText() {
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
-    baseline_ = text();
-    const std::string now = baseline_;
-    committed.emit(now);
+    close();
+    if (text() == baseline_) return;
+    // Dropped: an entry typed before the field became read-only, and custom text that is refused.
+    if (readOnly() || (!customText_ && !currentIndex())) TextField::setText(baseline_);
+    else emitCommitted();
 }
 
 // ---- Input ----
@@ -346,6 +335,8 @@ bool ComboBox::handleEvent(const Event& e) {
     }
     const bool edits = std::holds_alternative<TextInputEvent>(e) || std::holds_alternative<KeyEvent>(e);
     if (!edits) return TextField::handleEvent(e);
+    // Enter edits nothing itself: another text is a handler's.
+    if (auto* k = std::get_if<KeyEvent>(&e); k && k->key == Key::Enter) return TextField::handleEvent(e);
     const std::string before = text();
     const bool used = TextField::handleEvent(e);
     // A changed handler that removed this ComboBox leaves it here until the dispatch ends; its
@@ -355,12 +346,7 @@ bool ComboBox::handleEvent(const Event& e) {
 }
 
 void ComboBox::internalCommandEdited() {
-    if (hasFocus()) {
-        refilter();  // as typing does
-        return;
-    }
-    blurOwed_ = true;
-    requestAfterLayout();
+    if (hasFocus()) refilter();  // as typing does
 }
 
 PlatformBackend::Cursor ComboBox::cursor() const {
@@ -405,9 +391,7 @@ bool ComboBox::handleKey(const KeyEvent& k) {
             chooseRow(*row);
             return true;
         }
-        close();
-        commitText();
-        return false;  // TextField emits submitted with the text now shown
+        return false;  // TextField commits the text (internalCommitText), then emits submitted
     }
     default: return false;
     }
@@ -415,23 +399,7 @@ bool ComboBox::handleKey(const KeyEvent& k) {
 
 void ComboBox::focusChanged(bool gained) {
     TextField::focusChanged(gained);
-    if (!gained) {  // no user code here: the close and the commit run in afterLayout()
-        blurOwed_ = true;
-        requestAfterLayout();
-    } else {
-        blurOwed_ = false;
-    }
-}
-
-void ComboBox::afterLayout() {
-    TextField::afterLayout();
-    if (!blurOwed_ || (!hasFocus() && internalFocusHeld())) return;  // in its menu: the list stays too
-    blurOwed_ = false;
-    if (hasFocus()) return;
-    std::optional<Context::DispatchGuard> guard;
-    if (Context* c = context()) guard.emplace(*c);
-    close();
-    commitText();
+    if (!gained) oweCommit();  // also without an edit: it closes the list
 }
 
 // moveTo closed the list before the move, so the popup moves closed.
@@ -481,13 +449,6 @@ bool ComboBox::performAccessibilityAction(AccessAction action, const AccessArgs&
         if (!isOpen()) return false;
         close();
         return true;
-    case AccessAction::SetText: {
-        if (!TextField::performAccessibilityAction(action, args)) return false;
-        // As Enter with no highlight: the list closes and the text is committed.
-        close();
-        commitText();
-        return true;
-    }
     default: return TextField::performAccessibilityAction(action, args);
     }
 }

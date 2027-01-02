@@ -206,6 +206,7 @@ TextField& TextField::setText(std::string text) {
     hideTouchSelection();
     internalSetTextForm(internalTextFormNow());
     text_ = detail::singleLineText(text);
+    baseline_ = text_;
     ++textRevision_;
     caret_ = anchor_ = text_.size();
     caretAfter_ = true;
@@ -895,8 +896,28 @@ void TextField::emitRejected() {
 
 // A copy: a handler that calls setText must not change what later handlers receive.
 void TextField::emitChanged() {
+    if (!hasFocus()) oweCommit();  // no blur will follow
     const std::string now = text_;
     changed.emit(now);
+}
+
+// --- Committing -------------------------------------------------------------------------------
+
+void TextField::internalCommitText() {
+    if (text_ != baseline_ && !readOnly_) emitCommitted();
+}
+
+void TextField::emitCommitted() {
+    std::optional<Context::DispatchGuard> guard;  // the handlers may remove this field
+    if (Context* c = context()) guard.emplace(*c);
+    baseline_ = text_;
+    const std::string now = text_;
+    committed.emit(now);
+}
+
+void TextField::oweCommit() {
+    commitOwed_ = true;
+    requestAfterLayout();
 }
 
 // --- Caret blink ------------------------------------------------------------------------------
@@ -958,8 +979,10 @@ void TextField::focusChanged(bool gained) {
         abandonComposition();
         stopBlink();
         invalidatePaint();
+        if (text_ != baseline_) oweCommit();  // no user code here
         return;
     }
+    commitOwed_ = false;  // back: the edit goes on
     const bool visible = window() && window()->focusVisible();
     // Ruling N4: only a focus the pointer could have given (focus not visible) arms the flag.
     focusedByThisDown_ = !visible;
@@ -1107,8 +1130,10 @@ bool TextField::handleKey(const KeyEvent& k) {
     }
     case Key::Enter: {
         if (k.repeat) return true;  // a held Enter submits once
-        const std::string now = text_;
         const std::weak_ptr<int> token = alive_;
+        internalCommitText();
+        if (token.expired() || removalPendingFor(*this)) return true;
+        const std::string now = text_;
         submitted.emit(now);
         // A handler that moved focus, or hid, removed or destroyed the field, wins.
         if (token.expired() || returnAction_ == ReturnAction::Submit || !hasFocus() || removalPendingFor(*this))
@@ -1598,6 +1623,10 @@ void TextField::windowChanged(Window* old) {
 void TextField::afterLayout() {
     Widget::afterLayout();
     if (touchSel_) touchSel_->relayout();
+    // With the focus in the field's menu, or another popup at it, the edit goes on.
+    if (!commitOwed_ || (!hasFocus() && internalFocusHeld())) return;
+    commitOwed_ = false;
+    if (!hasFocus()) internalCommitText();
 }
 
 // --- The edit commands and menu ---------------------------------------------------------------
@@ -1855,10 +1884,13 @@ void TextField::describeAccessibility(AccessInfo& out) const {
 
 bool TextField::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
     switch (action) {
-    case AccessAction::SetText:
+    case AccessAction::SetText: {
         if (!enabled() || readOnly_) return false;
+        const std::weak_ptr<int> token = alive_;
         replaceAllAsPaste(args.text);
+        if (!token.expired() && !removalPendingFor(*this)) internalCommitText();
         return true;
+    }
     case AccessAction::SetSelection: {
         if (!enabled()) return false;
         const auto at = [this](int offset) {

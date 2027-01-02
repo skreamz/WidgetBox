@@ -650,3 +650,76 @@ TEST_CASE("a double click on a ComboBox's text follows the click count") {
     press(2);
     CHECK(f.cb.selectedText() == "hello");
 }
+
+TEST_CASE("a ComboBox commits once") {
+    Fixture f;
+    // Through the base class: there is one signal.
+    static_cast<wb::TextField&>(f.cb).onCommit([&](const std::string& s) { f.log.push_back("base:" + s); });
+    f.cb.onSubmit([&](const std::string& s) { f.log.push_back("submit:" + s); });
+    f.focusField();
+    SUBCASE("Enter, then blur") {
+        f.type("Foo");
+        f.key(Key::Enter);
+        f.key(Key::Tab);
+        CHECK(f.log == std::vector<std::string>{"commit:Foo", "base:Foo", "submit:Foo"});
+    }
+    SUBCASE("blur") {
+        f.type("Foo");
+        f.key(Key::Tab);
+        CHECK(f.log == std::vector<std::string>{"commit:Foo", "base:Foo"});
+    }
+    SUBCASE("a chosen item, then Enter and blur") {
+        f.type("wat");
+        f.key(Key::Down);
+        f.key(Key::Enter);
+        f.key(Key::Enter);
+        f.key(Key::Tab);
+        CHECK(f.log == std::vector<std::string>{"chosen:4", "commit:Water", "base:Water", "submit:Water"});
+    }
+    SUBCASE("refused custom text") {
+        f.cb.setCustomTextAllowed(false);
+        f.type("Foo");
+        f.key(Key::Enter);
+        f.key(Key::Tab);
+        CHECK(f.log == std::vector<std::string>{"submit:"});
+        CHECK(f.cb.text().empty());
+    }
+    CHECK_FALSE(f.cb.isOpen());
+}
+
+TEST_CASE("text set on a ComboBox through a TextField is the commit baseline too") {
+    Fixture f;
+    f.focusField();
+    f.type("x");
+    static_cast<wb::TextField&>(f.cb).setText("UI");
+    f.key(Key::Tab);
+    CHECK(f.log.empty());
+}
+
+TEST_CASE("a ComboBox removed by its committed handler emits no submitted") {
+    Fixture f;
+    int submits = 0;
+    f.cb.onSubmit([&](const std::string&) { ++submits; }).onCommit([&](const std::string&) { f.cb.remove(); });
+    f.focusField();
+    f.type("x");
+    SUBCASE("through the window") { f.key(Key::Enter); }
+    SUBCASE("through a direct call") { f.cb.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}}); }
+    CHECK(f.log == std::vector<std::string>{"commit:x"});
+    CHECK(submits == 0);
+    CHECK(f.col.children().size() == 1);
+}
+
+TEST_CASE("text a handler of Enter sets does not open a ComboBox's list") {
+    Fixture f;
+    SUBCASE("committed") {
+        f.cb.onCommit([&](const std::string&) { f.cb.setText(""); });
+    }
+    SUBCASE("submitted") {
+        f.cb.onSubmit([&](const std::string&) { f.cb.setText(""); });
+    }
+    f.focusField();
+    f.type("x");
+    f.key(Key::Enter);
+    CHECK(f.cb.text().empty());
+    CHECK_FALSE(f.cb.isOpen());
+}

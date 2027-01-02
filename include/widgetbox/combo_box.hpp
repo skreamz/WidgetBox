@@ -66,8 +66,8 @@ enum class ComboFilter { ShowAll, Prefix, Contains };
 /// already open chooses nothing, typing does nothing, and an entry typed before is reverted at
 /// its commit. Focus, selection and copy work. setText and setCurrentIndex still apply.
 ///
-/// Committing: Enter with no highlight (the list closes; `submitted` follows), Tab-away and blur
-/// commit the typed text: `committed` is emitted only when the text differs from the last commit.
+/// Committing (TextField::committed): Enter with no highlight (the list closes; `submitted` follows),
+/// Tab-away and blur commit the typed text, when it differs from the last commit.
 /// Blur commits (and closes the list) from afterLayout() in the same update (focus changes run
 /// no user code). A focused ComboBox removed from its window (not destroyed) does not commit:
 /// there is no window, and so no afterLayout(), to commit from; the typed text stays in the
@@ -118,8 +118,8 @@ public:
 
     /// TextField::setText, returning this type: emits nothing, and the text is the new commit
     /// baseline. An open list showing typed matches is filtered again. It hides TextField::setText,
-    /// which is not virtual: call it through a ComboBox (a call through a TextField& leaves the
-    /// baseline as it was, so the next commit reports the text as an edit).
+    /// which is not virtual: call it through a ComboBox (a call through a TextField& does not
+    /// filter the list again).
     ComboBox& setText(std::string text);
     /// TextField's selection helpers, returning this type for fluent chains.
     ///@{
@@ -155,7 +155,8 @@ public:
         itemChosen.connect(std::move(fn));
         return *this;
     }
-    /// Connects fn to committed.
+    /// Connects fn to TextField::committed: an item chosen, or typed text committed by Enter, Tab-away or
+    /// blur when it differs from the last commit.
     ComboBox& onCommit(std::function<void(const std::string&)> fn) {
         committed.connect(std::move(fn));
         return *this;
@@ -169,14 +170,10 @@ public:
 
     /// An item was chosen from the list (its index in items()); committed follows.
     Signal<std::size_t> itemChosen;
-    /// The text was committed: an item chosen, or typed text committed by Enter, Tab-away or
-    /// blur when it differs from the last commit.
-    Signal<const std::string&> committed;
 
 protected:
     void paintContent(Painter& p) override;
     void focusChanged(bool gained) override;
-    void afterLayout() override;
     std::span<const std::string_view> styleParts() const override;
     Insets reservedInsets() const override { return {0, 0, kArrowWidth, 0}; }
     /// Moves the (closed) list popup into the new window's overlay.
@@ -202,6 +199,10 @@ private:
         std::uint64_t id;
     };
 
+    /// @cond WB_INTERNAL
+    /// Closes the list, then commits the typed text or reverts it.
+    void internalCommitText() override;
+    /// @endcond
     bool handleKey(const KeyEvent& k);
     /// The arrow's room: from the text box to the field's edge where the layout ends.
     bool onArrow(Vec2 point) const;
@@ -220,8 +221,6 @@ private:
     void moveHighlight(int delta);
     /// A row was chosen (Enter, a click, a tap).
     void chooseRow(std::size_t row);
-    /// Commits the typed text (Enter with no highlight, blur).
-    void commitText();
     void buildList(Window& win);
     /// Removes the popup without closing it first (it is closed or going away).
     void dropList();
@@ -230,12 +229,9 @@ private:
     std::vector<std::string> items_;
     ComboFilter filter_ = ComboFilter::Contains;
     bool customText_ = true;
-    /// The last committed text (or the text set from code).
-    std::string baseline_;
     /// What the open list shows (item indices), and whether it is filtered by the text.
     std::vector<std::size_t> shown_;
     bool filtered_ = false;
-    bool blurOwed_ = false;  ///< a blur's commit and close, from afterLayout()
     std::optional<ArrowPress> arrowPress_;
     bool arrowHover_ = false;  ///< a mouse or pen is over the arrow part (cursor())
     /// The list, in the overlay; nulled by popupGone_ when it is destroyed.
