@@ -311,7 +311,7 @@ private:
     struct TextPlace {
         float top = 0, height = 0, line = 0;
     };
-    // The place of a wrapped text of several lines; none when the text is centred down, as one line is.
+    // The place of a wrapped text of several lines; none for one line, which is placed as without wrap.
     std::optional<TextPlace> severalLines(Size box) const;
     TextOptions wrapOptions(float width) const;
 
@@ -338,10 +338,10 @@ public:
     bool indeterminate() const { return indeterminate_; }
     Checkbox& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
     /// On: the text breaks into lines at the width left beside the box, as Label::setWrap breaks it
-    /// (LayoutParams::minContent keeps the widest word whole), and the widget grows with them. A text
-    /// of several lines starts at the top, with the box beside its first line; one line looks as it
-    /// does without wrap. A wrapped text follows Style::lineHeight. Off, the default: the text ends in
-    /// an ellipsis where it does not fit. Relayouts when it changes.
+    /// (LayoutParams::minContent keeps the widest word whole), and the widget grows with them. The
+    /// box stands beside the first line. In a taller widget the text is centred down, as without wrap;
+    /// lines that do not fit its height are cut at the end. A wrapped text follows Style::lineHeight.
+    /// Off, the default: the text ends in an ellipsis where it does not fit. Relayouts when it changes.
     Checkbox& setWrap(bool on) { setWrapImpl(on); return *this; }
     /// Connects fn to toggled.
     Checkbox& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
@@ -388,10 +388,10 @@ public:
     Radio& setChecked(bool on);
     Radio& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
     /// On: the text breaks into lines at the width left beside the box, as Label::setWrap breaks it
-    /// (LayoutParams::minContent keeps the widest word whole), and the widget grows with them. A text
-    /// of several lines starts at the top, with the box beside its first line; one line looks as it
-    /// does without wrap. A wrapped text follows Style::lineHeight. Off, the default: the text ends in
-    /// an ellipsis where it does not fit. Relayouts when it changes.
+    /// (LayoutParams::minContent keeps the widest word whole), and the widget grows with them. The
+    /// box stands beside the first line. In a taller widget the text is centred down, as without wrap;
+    /// lines that do not fit its height are cut at the end. A wrapped text follows Style::lineHeight.
+    /// Off, the default: the text ends in an ellipsis where it does not fit. Relayouts when it changes.
     Radio& setWrap(bool on) { setWrapImpl(on); return *this; }
     Radio& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
     /// Widget::setTooltip, returning this type for fluent chains.

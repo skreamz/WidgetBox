@@ -821,7 +821,8 @@ TEST_CASE_TEMPLATE("toggles: the box stands beside the first line", T, wb::Check
     };
     const Case cases[] = {
         {20, 12, 24, 0, (24 - mark.h) * 0.5f, 0},    // a line taller than the box
-        {20, 12, 24, 100, (24 - mark.h) * 0.5f, 0},  // with room to spare
+        {20, 12, 24, 100, 26 + (24 - mark.h) * 0.5f, 26},  // with room to spare: the two lines are centred
+        {10, 6, 12, 60, 18 + (12 - mark.h) * 0.5f, 18},
         {10, 6, 12, 0, 0, 0},                        // a line shorter than the box: not above the content
         {5, 3, 6, 0, 0, (mark.h - 12) * 0.5f},       // both lines shorter than the box
     };
@@ -845,6 +846,40 @@ TEST_CASE_TEMPLATE("toggles: the box stands beside the first line", T, wb::Check
         CHECK(text->y + text->h <= c.textY + 2 * c.line + 0.01f);
         if (c.height == 0) CHECK(f.w.bounds().h == doctest::Approx(std::max(mark.h, 2 * c.line)));
     }
+}
+
+TEST_CASE_TEMPLATE("toggles: in a stretched Row one line and two lines have the same middle", T, wb::Checkbox,
+                   wb::Radio, wb::Switch) {
+    const float before = kMark<T>.w + 8;
+    wb::Context ctx;
+    ctx.setFontProvider(std::make_unique<wb::MonoTestFont>());
+    auto& w = ctx.createWindow({.size{400, 100}});
+    auto& row = w.root().add<wb::Row>();
+    constexpr wb::Color kColors[] = {{201, 11, 21, 255}, {21, 11, 201, 255}};
+    T* toggles[2] = {};
+    for (int i = 0; i < 2; ++i) {
+        T& t = row.template add<T>(i == 0 ? "abcd" : "abcd abcd");
+        t.setWrap(true);
+        t.layout().preferred.w = before + 48;
+        t.setStylePatch(wb::StylePatch{.foreground = kColors[i], .padding = wb::Insets{}, .fontSize = 20});
+        toggles[i] = &t;
+    }
+    ctx.update(1);
+    float middle[2] = {};
+    for (int i = 0; i < 2; ++i) {
+        REQUIRE(toggles[i]->bounds().h == doctest::Approx(100));
+        float y0 = HUGE_VALF, y1 = -HUGE_VALF;
+        for (const auto& v : ctx.paintWindow(w).vertices) {
+            if (v.color != kColors[i].packABGR()) continue;
+            y0 = std::min(y0, v.pos.y);
+            y1 = std::max(y1, v.pos.y);
+        }
+        REQUIRE(y0 < y1);
+        middle[i] = (y0 + y1) * 0.5f;
+        CHECK(y1 - y0 == doctest::Approx(i == 0 ? 24.f : 48.f));
+    }
+    CHECK(middle[0] == doctest::Approx(50));
+    CHECK(middle[1] == doctest::Approx(50));
 }
 
 TEST_CASE("toggles: a wrapped Switch's thumb stays in its track") {

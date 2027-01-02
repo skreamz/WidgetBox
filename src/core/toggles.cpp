@@ -91,12 +91,12 @@ Size Toggle::measure(Size available) { return measureWith(kIndicatorSize, availa
 
 std::optional<Toggle::TextPlace> Toggle::severalLines(Size box) const {
     if (!wrap_) return std::nullopt;
-    const float width = bounds().inset(style().padding).w - box.w - kGap;
-    const float height = detail::measureText(*this, text_, wrapOptions(width)).h;
+    const Rect content = bounds().inset(style().padding);
+    const float height = detail::measureText(*this, text_, wrapOptions(content.w - box.w - kGap)).h;
     // Every line of a plain text is as tall as the next.
     const float line = detail::measureText(*this, " ", wrapOptions(std::numeric_limits<float>::infinity())).h;
     if (!(height > line * 1.5f)) return std::nullopt;
-    return TextPlace{.top = std::max(0.f, (box.h - height) * 0.5f), .height = height, .line = line};
+    return TextPlace{.top = std::max(0.f, (content.h - height) * 0.5f), .height = height, .line = line};
 }
 
 Rect Toggle::boxRect(Size box) const {
@@ -123,7 +123,7 @@ void Toggle::paintTextBeside(Painter& p, Size box) {
         paintText(p, *this, text_, room, style().foreground, opts);
         return;
     }
-    // paintText centres the text in the rect it gets, so that is as tall as the text, and the room cuts it.
+    // paintText would centre a text taller than the room, which shows its start instead and cuts its end.
     const Rect lineBox{room.x, room.y + lines->top, room.w, lines->height};
     const bool cut = lines->top + lines->height > content.h + 1e-3f;
     if (cut) p.pushClip(room);
