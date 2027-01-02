@@ -49,7 +49,8 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
     static final int N_SELECTION_END = 13;
     static final int N_LIVE = 14;
     static final int N_LABELED_BY = 15;
-    static final int N_SIZE = 16;
+    static final int N_MAX_LENGTH = 16;
+    static final int N_SIZE = 17;
 
     // Its flags (android_flag).
     static final int F_DISABLED = 1;
@@ -147,6 +148,9 @@ final class WidgetBoxAccessibility extends AccessibilityNodeProvider {
             else if (!name.isEmpty()) info.setText(name);
             if (!value.isEmpty() && Build.VERSION.SDK_INT >= 30) Api30.setStateDescription(info, value);
         }
+        // Characters as the user sees them (an emoji is one), where Android's own fields count UTF-16
+        // units. It is only told to the screen reader: the native side keeps the limit. -1: none.
+        info.setMaxTextLength(n[N_MAX_LENGTH]);
         info.setPassword((flags & F_PASSWORD) != 0);
         info.setContentInvalid((flags & F_INVALID) != 0);
         info.setCheckable((flags & F_CHECKABLE) != 0);

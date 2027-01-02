@@ -173,7 +173,7 @@ struct Style {
     /// A multiplier of the font's line height: the line pitch, the extra room split above and below
     /// each line. 0, a negative value or NaN means the font's own. Only widgets whose text can run
     /// to several lines honour it (Label, TextEdit and so the code editor, the tooltip, Toast,
-    /// and text drawn with Widget::drawText), for
+    /// a Checkbox, Radio or Switch that wraps, and text drawn with Widget::drawText), for
     /// every line including a single one; single-line widgets ignore it (TextField, Button,
     /// Dropdown, TableHeader, TabBar, item view rows, menus, Dialog titles and the HUD widgets).
     float lineHeight = 0;

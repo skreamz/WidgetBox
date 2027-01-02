@@ -14,6 +14,7 @@
 #include <variant>
 #include <vector>
 
+#include "recording_access_bridge.hpp"
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/color_picker.hpp"
@@ -956,5 +957,24 @@ TEST_CASE("an edit's own code may delete its property grid or replace its proper
                 CHECK(g.ended == (deleted ? std::vector<bool>{} : std::vector<bool>{true}));
             }
         }
+    }
+}
+
+TEST_CASE("a screen reader's SetText on a text row is one entry, and undo brings the old value back") {
+    for (const bool focused : {false, true}) {
+        CAPTURE(focused);
+        ValueFixture f(PropertyType::String, {PropertyValue(std::string("a")), PropertyValue(std::string("b"))});
+        if (focused) f.editor().focus();
+        REQUIRE(wb::test::readerSetsText(f.ctx, f.editor(), "new"));
+        f.ctx.update(0);
+        f.win.clearFocus();
+        f.ctx.update(0);
+        REQUIRE(f.stack.count() == 1);
+        CHECK(f.stack.undoLabel() == "Edit Value");
+        CHECK(std::get<std::string>(f.values[1]) == "new");
+        f.stack.undo();
+        CHECK(std::get<std::string>(f.values[0]) == "a");
+        CHECK(std::get<std::string>(f.values[1]) == "b");
+        CHECK(f.stack.count() == 1);
     }
 }

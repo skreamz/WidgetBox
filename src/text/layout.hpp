@@ -43,13 +43,14 @@ struct TextLayoutPx {
 // scales the line pitch, rounded to whole px (at least 1), with the difference from the font's line
 // height split above and below each line (the extra above rounded down). `maxLines` > 0 stops after that many lines.
 // `order` is how each paragraph finds its direction. `words`, or null, finds where lines may break in
-// Thai and the like.
+// Thai and the like. `keepKoreanWords` is TextOptions::keepKoreanWords.
 struct LayoutExtras {
     float spacingPx = 0;
     float lineMult = 0;
     int maxLines = 0;
     ReadingOrder order{};
     const WordBreaker* words = nullptr;
+    bool keepKoreanWords = false;
 };
 
 // Lays out `utf8` at `px` pixels per em. Paragraphs split at '\n'. Clusters (glyphs sharing a

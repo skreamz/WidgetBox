@@ -340,9 +340,7 @@ wb::TextEdit& Editor::skinEditor() const { return skin_->edit(); }
 void Editor::log(std::string_view line) {
     if (!console_.empty()) console_ += '\n';
     console_ += line;
-    if (consoleView_) {
-        consoleView_->appendText(consoleView_->document().length() > 0 ? "\n" + std::string(line) : std::string(line));
-    }
+    if (consoleView_) consoleView_->appendLine(line);
     if (status_) status_->setText(std::string(line));
 }
 

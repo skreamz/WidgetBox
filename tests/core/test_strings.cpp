@@ -224,6 +224,12 @@ TEST_CASE("strings: a count picks its form") {
     CHECK(s.get(StringId::FindResults) == "{count} r\u00e9sultats");
 }
 
+TEST_CASE("strings: the max length of a field has both forms") {
+    Strings s;
+    CHECK(s.plural(StringId::AccessMaxLength, 1, {}) == "At most 1 character");
+    CHECK(s.plural(StringId::AccessMaxLength, 12, {}) == "At most 12 characters");
+}
+
 TEST_CASE("strings: the app's plural rule") {
     Strings s;
     CHECK_FALSE(s.set(StringId::FindResults, PluralForm::Two, "a pair"));

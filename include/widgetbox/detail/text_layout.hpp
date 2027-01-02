@@ -74,8 +74,9 @@ private:
 
 /// Sets breakBefore and joined of `c`, the clusters of `paragraph`, whose first byte is `begin` in their
 /// numbering. A break inside a cluster (a ligature) or inside a character is left out. What `words`
-/// throws leaves `c` as it was.
-void markBreaks(std::span<Cluster> c, std::string_view paragraph, std::uint32_t begin, const WordBreaker* words);
+/// throws leaves `c` as it was. `keepKoreanWords` is TextOptions::keepKoreanWords.
+void markBreaks(std::span<Cluster> c, std::string_view paragraph, std::uint32_t begin, const WordBreaker* words,
+                bool keepKoreanWords = false);
 
 /// Sets the advance of every tab cluster in `line` from its pen x, measured from line[0].
 /// Does nothing when `tabStep` is not a positive finite number.
@@ -104,7 +105,8 @@ std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wr
 /// breakLines for clusters that markBreaks has not seen: marks them first, but only when they do not
 /// all fit on one line. The arguments are those of the two.
 std::vector<Line> breakLines(std::span<Cluster> c, std::string_view paragraph, std::uint32_t begin,
-                             const WordBreaker* words, float maxWidth, bool wrap, float tabStep = 0);
+                             const WordBreaker* words, float maxWidth, bool wrap, float tabStep = 0,
+                             bool keepKoreanWords = false);
 
 /// How far right the quads that shapeFor gives for `text`, one line, must be moved to stand under
 /// `stops`, its caretStopsFor with the same `opts`. At the end of a right-to-left line the stops give

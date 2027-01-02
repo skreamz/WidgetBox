@@ -1,15 +1,24 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
+#include <memory>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
+#include "fit_grid.hpp"
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/font.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/scale_preset.hpp"
+#include "widgetbox/text_cache.hpp"
 #include "widgetbox/widgets.hpp"
+#include "widgetbox/wrap_row.hpp"
 
 namespace {
 
@@ -625,4 +634,502 @@ TEST_CASE("Label::setReserveText measures as wide as the wider of the text and t
     l.setText("1:05");
     l.setReserveText("");  // clears it
     CHECK(l.measure(inf).w == doctest::Approx(plain.w));
+}
+
+// ---- Shrink to fit ----
+
+namespace {
+
+constexpr float kCellW = 0.6f, kLineH = 1.2f;  // of the test font, in font sizes
+
+// The test font, counting the layouts it is asked for.
+struct LayoutCounter : wb::MonoTestFont {
+    int layouts = 0;
+    WB_TEST_NOINLINE wb::Size measureFor(std::string_view t, const wb::FontKey& f, float size, float scale,
+                                         const wb::TextOptions& o) override {
+        ++layouts;
+        return MonoTestFont::measureFor(t, f, size, scale, o);
+    }
+    WB_TEST_NOINLINE wb::GlyphRun shapeFor(std::string_view t, const wb::FontKey& f, float size, float scale,
+                                           const wb::TextOptions& o) override {
+        ++layouts;
+        return MonoTestFont::shapeFor(t, f, size, scale, o);
+    }
+};
+
+// A Label of font size 20 without padding, at a place and size of its own.
+struct Shrinking {
+    wb::Context ctx;
+    LayoutCounter& font;
+    wb::Window& win;
+    wb::Label& l;
+    explicit Shrinking(std::string text, float least = 8)
+        : font([this]() -> LayoutCounter& {
+              auto f = std::make_unique<LayoutCounter>();
+              LayoutCounter& ref = *f;
+              ctx.setFontProvider(std::move(f));
+              return ref;
+          }()),
+          win(ctx.createWindow({.size{1000, 600}})), l(win.root().add<wb::Canvas>().add<wb::Label>(std::move(text))) {
+        l.setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = 20});
+        l.setShrinkToFit(least);
+    }
+    void box(float w, float h = 40) { l.layout().offsets = wb::Insets{10, 10, 10 + w, 10 + h}; }
+    const wb::DrawList& draw() {
+        ctx.update(0);
+        return ctx.paintWindow(win);
+    }
+    // The font size that the text is drawn at, told by the height of its first quad.
+    float size() {
+        const wb::DrawList& dl = draw();
+        for (const auto& c : dl.commands)
+            if (c.texture == kGlyphAtlas && c.indexCount >= 6) {
+                float lo = 1e9f, hi = -1e9f;
+                for (unsigned i = 0; i < 6; ++i) {
+                    const float y = dl.vertices[dl.indices[c.indexOffset + i]].pos.y;
+                    lo = std::min(lo, y);
+                    hi = std::max(hi, y);
+                }
+                return (hi - lo) / kLineH;
+            }
+        return 0;
+    }
+    float sizeIn(float w, float h = 40) {
+        box(w, h);
+        return size();
+    }
+};
+
+// The layouts that finding a size between these may take: for the width and for the height each the halvings of
+// the steps and one at the start, and three guesses.
+int mostLayouts(float full, float least) {
+    const auto steps = static_cast<unsigned>(std::lround((full - least) * 2));
+    return 2 * (static_cast<int>(std::bit_width(steps)) + 1) + 3;
+}
+
+bool sameDrawing(const wb::DrawList& a, const wb::DrawList& b) {
+    if (a.vertices.size() != b.vertices.size() || a.commands.size() != b.commands.size()) return false;
+    for (std::size_t i = 0; i < a.vertices.size(); ++i)
+        if (!(a.vertices[i].pos == b.vertices[i].pos)) return false;
+    return true;
+}
+
+}  // namespace
+
+TEST_CASE("shrink to fit is off by default, and by 0, a negative size or NaN") {
+    Shrinking s("abcdefghij", 0);
+    CHECK(s.l.shrinkToFit() == 0);
+    CHECK(s.sizeIn(60) == doctest::Approx(20));
+    CHECK(&s.l.setShrinkToFit(9) == &s.l);
+    CHECK(s.l.shrinkToFit() == 9);
+    CHECK(s.size() == doctest::Approx(10));
+    for (const float off : {0.f, -3.f, std::numeric_limits<float>::quiet_NaN()}) {
+        s.l.setShrinkToFit(9);
+        s.l.setShrinkToFit(off);
+        CHECK(s.l.shrinkToFit() == 0);
+        CHECK(s.size() == doctest::Approx(20));
+    }
+}
+
+TEST_CASE("a label that shrinks asks for its full size, and draws as any other in it") {
+    wb::DrawList plain, on;
+    for (const float least : {0.f, 8.f}) {
+        Shrinking s("some words", least);
+        const wb::Size full = s.l.measure({1000, 1000});
+        CHECK(full.w == doctest::Approx(10 * 20 * kCellW));
+        CHECK(full.h == doctest::Approx(20 * kLineH));
+        CHECK(s.l.measure({50, 10}).w == doctest::Approx(full.w));
+        s.box(full.w, full.h);
+        (least > 0 ? on : plain) = s.draw();
+    }
+    CHECK(sameDrawing(plain, on));
+}
+
+TEST_CASE("a label draws one line at the largest half step that fits its width") {
+    Shrinking s("abcdefghij");  // 6 units wide at size 1
+    for (const auto& [width, size] : {std::pair{120.f, 20.f}, std::pair{119.f, 19.5f}, std::pair{117.f, 19.5f},
+                                      std::pair{116.f, 19.f}, std::pair{75.f, 12.5f}, std::pair{49.f, 8.f},
+                                      std::pair{48.f, 8.f}, std::pair{20.f, 8.f}}) {
+        CAPTURE(width);
+        CHECK(s.sizeIn(width) == doctest::Approx(size));
+    }
+}
+
+TEST_CASE("a size between two half steps, and a least size that is not one") {
+    Shrinking s("abcdefghij", 9.3f);
+    s.l.setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = 15.2f});
+    CHECK(s.sizeIn(15 * 6) == doctest::Approx(14.7f));
+    CHECK(s.sizeIn(10) == doctest::Approx(9.3f));
+}
+
+TEST_CASE("more room brings the full size back") {
+    Shrinking s("abcdefghij");
+    CHECK(s.sizeIn(60) == doctest::Approx(10));
+    CHECK(s.sizeIn(90) == doctest::Approx(15));
+    CHECK(s.sizeIn(300) == doctest::Approx(20));
+}
+
+TEST_CASE("a longer text fits again") {
+    Shrinking s("abcdefghij");
+    CHECK(s.sizeIn(90) == doctest::Approx(15));
+    s.l.setText("abcdefghijkl");
+    CHECK(s.size() == doctest::Approx(12.5f));
+    s.l.setText("abc");
+    CHECK(s.size() == doctest::Approx(20));
+}
+
+TEST_CASE("a larger text size fits again, and the least size grows with it") {
+    Shrinking s("abcdefghij");
+    wb::ScalePreset p = wb::presets::desktop();
+    p.fontScale = 1;
+    s.ctx.setScalePreset(p);
+    CHECK(s.sizeIn(120) == doctest::Approx(20));
+    CHECK(s.sizeIn(30) == doctest::Approx(8));
+    p.fontScale = 1.5f;
+    s.ctx.setScalePreset(p);
+    CHECK(s.sizeIn(30) == doctest::Approx(12));
+    CHECK(s.sizeIn(120) == doctest::Approx(20));  // of 30
+    CHECK(s.sizeIn(180) == doctest::Approx(30));
+    p.fontScale = 1;
+    s.ctx.setScalePreset(p);
+    CHECK(s.sizeIn(120) == doctest::Approx(20));
+}
+
+TEST_CASE("a new style and other fonts fit again") {
+    Shrinking s("abcdefghij");
+    CHECK(s.sizeIn(60) == doctest::Approx(10));
+    s.l.setStylePatch(wb::StylePatch{.padding = wb::Insets{5, 0, 5, 0}, .fontSize = 9});
+    CHECK(s.size() == doctest::Approx(8));
+    s.l.setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = 9});
+    CHECK(s.size() == doctest::Approx(9));
+    // Its cells are half as wide.
+    struct Narrow : wb::MonoTestFont {
+        WB_TEST_NOINLINE wb::Size measureFor(std::string_view t, const wb::FontKey& f, float size, float scale,
+                                             const wb::TextOptions& o) override {
+            const wb::Size m = MonoTestFont::measureFor(t, f, size, scale, o);
+            return {m.w / 2, m.h};
+        }
+    };
+    s.l.setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = 20});
+    CHECK(s.size() == doctest::Approx(10));
+    s.ctx.setFontProvider(std::make_unique<Narrow>());
+    CHECK(s.size() == doctest::Approx(20));
+}
+
+TEST_CASE("a least size that is not below the style's does nothing") {
+    for (const float least : {20.f, 30.f, std::numeric_limits<float>::infinity()}) {
+        Shrinking s("abcdefghij", least);
+        CHECK(s.sizeIn(60) == doctest::Approx(20));
+    }
+}
+
+TEST_CASE("at the least size a label elides, or is cut, as set") {
+    Shrinking s("abcdefghij", 10);
+    s.box(36);
+    CHECK(glyphCount(s.draw()) == 10);
+    CHECK(s.size() == doctest::Approx(10));
+    s.l.setElide(true);
+    CHECK(glyphCount(s.draw()) == 6);  // five and the ellipsis
+    CHECK(s.size() == doctest::Approx(10));
+    CHECK(s.sizeIn(60) == doctest::Approx(10));
+    CHECK(glyphCount(s.draw()) == 10);
+    CHECK(s.l.text() == "abcdefghij");
+}
+
+TEST_CASE("the widest line of an unwrapped text decides, and its height doesn't") {
+    Shrinking s("abc\nabcdefghij\nab");
+    CHECK(s.sizeIn(60, 10) == doctest::Approx(10));
+    CHECK(s.sizeIn(120, 10) == doctest::Approx(20));
+}
+
+TEST_CASE("a wrapped label shrinks until its lines fit the height") {
+    Shrinking s("aaaa aaaa aaaa aaaa");
+    s.l.setWrap(true);
+    // Two words to a line at 20 (9 cells of 12 in 110), so two lines of 24.
+    CHECK(s.sizeIn(110, 48) == doctest::Approx(20));
+    CHECK(s.sizeIn(110, 47) == doctest::Approx(19.5f));
+    // One line of 19 cells at 9.5.
+    CHECK(s.sizeIn(110, 23) == doctest::Approx(9.5f));
+    CHECK(glyphRows(s.draw()).size() == 1);
+    // None fits: the least size, wrapped.
+    CHECK(s.sizeIn(60, 10) == doctest::Approx(8));
+    CHECK(glyphRows(s.draw()).size() == 2);
+}
+
+TEST_CASE("a wrapped label shrinks until no word is cut") {
+    Shrinking s("an extraordinary day");  // 13 cells
+    s.l.setWrap(true);
+    CHECK(s.sizeIn(156, 200) == doctest::Approx(20));
+    CHECK(s.sizeIn(155, 200) == doctest::Approx(19.5f));
+    CHECK(s.sizeIn(78, 200) == doctest::Approx(10));
+    CHECK(s.sizeIn(30, 200) == doctest::Approx(8));
+}
+
+TEST_CASE("Korean words that are kept whole shrink as one piece") {
+    const std::string han = "\xED\x95\x9C";
+    Shrinking s(han + han + han + han + han);
+    s.l.setWrap(true);
+    CHECK(s.sizeIn(36, 200) == doctest::Approx(20));
+    s.ctx.setKeepKoreanWords(true);
+    CHECK(s.size() == doctest::Approx(12));
+    s.ctx.setKeepKoreanWords(false);
+    CHECK(s.size() == doctest::Approx(20));
+}
+
+TEST_CASE("whole Korean words, shrunk labels, both scales and right to left together") {
+    constexpr wb::Color kShrinks{7, 77, 177, 255}, kPlain{177, 77, 7, 255};
+    const std::string han = "\xED\x95\x9C", word = han + han + han + han + han;
+    struct Drawn {
+        int glyphs = 0;
+        float size = 0, left = 1e9f, right = -1e9f;
+        std::vector<float> tops;
+    };
+    for (const bool wrapRow : {false, true}) {
+        CAPTURE(wrapRow);
+        wb::Context ctx;
+        ctx.setTextScaleSettings({.followSystem = true});
+        ctx.setSystemTextScale(1.5f);
+        ctx.setLayoutDirection(wb::LayoutDirection::RightToLeft);
+        ctx.setKeepKoreanWords(true);
+        auto& win = ctx.createWindow({.size{1000, 600}});
+        win.setDpiScale(1.25f);
+        auto& canvas = win.root().add<wb::Canvas>();
+        wb::Widget& row = wrapRow ? static_cast<wb::Widget&>(canvas.add<wb::WrapRow>())
+                                  : static_cast<wb::Widget&>(canvas.add<wb::Row>());
+        auto& shrinks = row.add<wb::Label>(word).setWrap(true).setShrinkToFit(8);
+        auto& plain = row.add<wb::Label>("abc");
+        shrinks.setStylePatch(wb::StylePatch{.foreground = kShrinks, .padding = wb::Insets{}, .fontSize = 20});
+        plain.setStylePatch(wb::StylePatch{.foreground = kPlain, .padding = wb::Insets{}, .fontSize = 20});
+        plain.layout().minContent = true;  // in the Row the other one gives way
+        // What is drawn in `color`, in layout units: the size is told by a glyph's height.
+        const auto drawn = [&](wb::Color color) {
+            Drawn out;
+            const wb::DrawList& dl = ctx.paintWindow(win);
+            for (const auto& c : dl.commands) {
+                if (c.texture != kGlyphAtlas) continue;
+                for (unsigned q = 0; q + 6 <= c.indexCount; q += 6) {
+                    float y0 = 1e9f, y1 = -1e9f;
+                    if (dl.vertices[dl.indices[c.indexOffset + q]].color != color.packABGR()) continue;
+                    for (unsigned i = q; i < q + 6; ++i) {
+                        const wb::Vertex& v = dl.vertices[dl.indices[c.indexOffset + i]];
+                        out.left = std::min(out.left, v.pos.x / 1.25f);
+                        out.right = std::max(out.right, v.pos.x / 1.25f);
+                        y0 = std::min(y0, v.pos.y);
+                        y1 = std::max(y1, v.pos.y);
+                    }
+                    ++out.glyphs;
+                    out.size = (y1 - y0) / kLineH / 1.25f;
+                    if (std::find(out.tops.begin(), out.tops.end(), y0) == out.tops.end()) out.tops.push_back(y0);
+                }
+            }
+            return out;
+        };
+        // A letter is 18 wide at the full size of 30, so the word is 90 and the plain text 54.
+        const auto place = [&](float w) {
+            row.layout().offsets = wb::Insets{10, 10, 10 + w, 310};
+            ctx.update(0);
+            ctx.update(1);
+        };
+        const auto check = [&](const std::string& when, float size, std::size_t lines) {
+            CAPTURE(when);
+            const Drawn s = drawn(kShrinks), p = drawn(kPlain);
+            CHECK(s.glyphs == 5);
+            CHECK(s.size == doctest::Approx(size).epsilon(0.01));
+            CHECK(s.tops.size() == lines);
+            CHECK(p.glyphs == 3);
+            CHECK(p.size == doctest::Approx(30).epsilon(0.01));
+            CHECK(p.tops.size() == 1);
+            CHECK(s.right == doctest::Approx(row.bounds().x + row.bounds().w).epsilon(0.01));  // it comes first
+            CHECK(s.left >= row.bounds().x - 0.5f);
+            CHECK(p.left >= row.bounds().x - 0.5f);
+        };
+        place(200);
+        check("there is room", 30, 1);
+        // 60 for the word. A WrapRow gives it what it asks for there: three letters a line, so 54.
+        const float less = wrapRow ? 18 : 20;
+        place(wrapRow ? 60.f : 60 + 54.f);
+        check("less room", less, 1);
+        ctx.setKeepKoreanWords(false);
+        ctx.update(0);
+        ctx.update(1);
+        check("off", 30, 2);
+        ctx.setKeepKoreanWords(true);
+        ctx.update(0);
+        ctx.update(1);
+        check("on again", less, 1);
+    }
+}
+
+TEST_CASE("a wrapped label with a line limit shrinks until the limit cuts nothing") {
+    Shrinking s("aaaa aaaa aaaa aaaa");
+    s.l.setWrap(true).setMaxLines(2);
+    CHECK(s.sizeIn(110, 300) == doctest::Approx(20));
+    s.l.setMaxLines(1);
+    CHECK(s.sizeIn(110, 300) == doctest::Approx(9.5f));
+    s.l.setShrinkToFit(12);
+    CHECK(s.size() == doctest::Approx(12));
+    CHECK(glyphRows(s.draw()).size() == 1);  // cut by the limit, as set
+    // A line height that the font doesn't know changes nothing.
+    s.l.setShrinkToFit(8);
+    s.l.setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = 20, .lineHeight = 2.f});
+    CHECK(s.size() == doctest::Approx(9.5f));
+    // Without wrap the limit cuts whatever the size is, and the width alone decides.
+    s.l.setWrap(false).setText("aa\naaaa\naa");
+    s.l.setMaxLines(2);
+    CHECK(s.sizeIn(60, 300) == doctest::Approx(20));
+}
+
+TEST_CASE("a zero-width box, a zero-height one and an empty text") {
+    // A Canvas gives a child no size of 0, so the padding takes all of it, or more.
+    Shrinking s("abcdefghij");
+    s.l.setStylePatch(wb::StylePatch{.padding = wb::Insets{5, 5, 5, 5}, .fontSize = 20});
+    for (const bool wrap : {false, true})
+        for (const float side : {10.f, 6.f}) {
+            s.l.setWrap(wrap);
+            CHECK(s.sizeIn(side) == doctest::Approx(8));
+            CHECK(s.sizeIn(210, side) == doctest::Approx(wrap ? 8 : 20));
+        }
+    s.l.setText("");
+    CHECK(glyphCount(s.draw()) == 0);
+    s.l.setWrap(false).setText("ab");
+    CHECK(s.sizeIn(200) == doctest::Approx(20));
+}
+
+TEST_CASE("a smaller text keeps its alignment across and its middle down") {
+    for (const wb::LayoutDirection d : {wb::LayoutDirection::LeftToRight, wb::LayoutDirection::RightToLeft})
+        for (const wb::Align a : {wb::Align::Start, wb::Align::Center, wb::Align::End}) {
+            CAPTURE(static_cast<int>(d));
+            CAPTURE(static_cast<int>(a));
+            Shrinking s("abcdefghij");
+            s.ctx.setLayoutDirection(d);
+            s.l.setTextAlign(a);
+            s.box(77, 50);  // 12.5 fits, 75 wide
+            const wb::DrawList dl = s.draw();
+            const auto rows = glyphRows(dl);
+            REQUIRE(rows.size() == 1);
+            const bool left = (a == wb::Align::Start) == (d == wb::LayoutDirection::LeftToRight);
+            const float x = a == wb::Align::Center ? 11.f : left ? 10.f : 12.f;
+            CHECK(std::abs(rows[0].first - x) <= 0.6f);
+            float top = 1e9f, bottom = -1e9f;
+            for (const auto& v : dl.vertices) {
+                top = std::min(top, v.pos.y);
+                bottom = std::max(bottom, v.pos.y);
+            }
+            CHECK(std::abs((top + bottom) / 2 - 35) <= 0.6f);
+        }
+}
+
+TEST_CASE("the size depends on the box alone, not on the one before") {
+    Shrinking s("some words that wrap and wrap");
+    for (const bool wrap : {false, true}) {
+        s.l.setWrap(wrap);
+        std::vector<float> narrowing;
+        float last = 0;
+        for (float w = 400; w > 20; w -= 7) {
+            narrowing.push_back(s.sizeIn(w, 60));
+            if (last > 0) CHECK(narrowing.back() <= last + 1e-3f);
+            last = narrowing.back();
+        }
+        std::size_t i = 0;
+        bool same = true;
+        for (float w = 400; w > 20; w -= 7) {
+            const float want = narrowing[i++];
+            s.sizeIn(900, 60);
+            same = same && s.sizeIn(w, 60) == want;
+            s.sizeIn(25, 60);
+            same = same && s.sizeIn(w, 60) == want;
+        }
+        CHECK(same);
+    }
+}
+
+TEST_CASE("finding the size takes few layouts and finds the largest") {
+    const std::string text = "some words and an extraordinary one that wrap on a few lines";
+    for (const int maxLines : {0, 3})
+        for (const bool wrap : {false, true})
+            for (const float spacing : {0.f, 2.f, -1.f})
+                for (const float w : {40.f, 90.f, 131.f, 200.f, 333.f})
+                    for (const float h : {20.f, 50.f, 90.f, 400.f}) {
+                        CAPTURE(maxLines);
+                        CAPTURE(wrap);
+                        CAPTURE(spacing);
+                        CAPTURE(w);
+                        CAPTURE(h);
+                        Shrinking s(text, 6);
+                        s.l.setWrap(wrap).setMaxLines(maxLines);
+                        s.l.setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = 22, .letterSpacing = spacing});
+                        s.box(w, h);
+                        s.ctx.update(0);
+                        s.ctx.textCache().clear();
+                        s.font.layouts = 0;
+                        const float got = s.size();
+                        CHECK(s.font.layouts <= mostLayouts(22, 6) + 1);  // and the one it is drawn from
+                        // By trying every size.
+                        wb::MonoTestFont plain;
+                        float want = 6;
+                        for (float size = 22; size > 6 && want == 6; size -= 0.5f) {
+                            const auto run = plain.shape(text, "", size, 1, {.maxWidth = w, .wrap = wrap});
+                            const float widest =
+                                plain.measure(text, "", size, 1, {.maxWidth = wrap ? 0 : HUGE_VALF, .wrap = wrap}).w;
+                            if (widest <= w + 1e-3f &&
+                                (!wrap || (run.size.h <= h + 1e-3f && (maxLines == 0 || run.lineCount <= maxLines))))
+                                want = size;
+                        }
+                        CHECK(got == doctest::Approx(want));
+                        // Kept: another frame asks for nothing.
+                        s.font.layouts = 0;
+                        s.ctx.textCache().clear();
+                        s.ctx.paintWindow(s.win);
+                        CHECK(s.font.layouts <= 1);
+                    }
+}
+
+TEST_CASE("a very large text finds its size in few layouts too") {
+    for (const bool wrap : {false, true}) {
+        CAPTURE(wrap);
+        Shrinking s("aaaa aaaa aaaa aaaa", 8);
+        s.l.setWrap(wrap);
+        s.l.setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = 300});
+        s.box(228, 23);  // 19 cells of 12: 20, but 23 high is 19
+        s.ctx.update(0);
+        s.ctx.textCache().clear();
+        s.font.layouts = 0;
+        CHECK(s.size() == doctest::Approx(wrap ? 19 : 20));
+        CHECK(s.font.layouts <= mostLayouts(300, 8) + 1);
+    }
+}
+
+TEST_CASE("a zoomed label keeps its size") {
+    Shrinking s("abcdefghij");
+    CHECK(s.sizeIn(75) == doctest::Approx(12.5f));
+    for (const float zoom : {1.03f, 1.5f, 0.7f}) {
+        s.l.setRenderTransform({.scale = {zoom, zoom}, .origin = {0, 0}});
+        CHECK(s.size() == doctest::Approx(12.5f * zoom));
+    }
+}
+
+TEST_CASE("an outline and a shadow keep their sizes on a smaller text") {
+    Shrinking s("abcdefghij");
+    s.l.setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = 20,
+                                     .textShadow = wb::TextShadow{{3, 4}, 0, {0, 0, 0, 255}}});
+    s.box(60);
+    const wb::DrawList dl = s.draw();
+    REQUIRE(glyphCount(dl) == 20);
+    CHECK(dl.vertices[0].pos.x - dl.vertices[40].pos.x == doctest::Approx(3));
+    CHECK(dl.vertices[0].pos.y - dl.vertices[40].pos.y == doctest::Approx(4));
+    CHECK(s.size() == doctest::Approx(10));
+}
+
+TEST_CASE("a wrapped text has the largest size that fits in every box of a grid") {
+    Shrinking s("a");
+    s.l.setWrap(true);
+    wb::test::checkFitGrids(s.ctx, s.l);
+}
+
+TEST_CASE("a word in a box a pixel higher is not suddenly tiny") {
+    Shrinking s("Victory", 12);
+    s.l.setWrap(true).setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = 48});
+    for (const auto& [height, size] : {std::pair{32.f, 26.5f}, std::pair{33.f, 27.5f}, std::pair{34.f, 28.f},
+                                       std::pair{35.f, 29.f}})
+        CHECK(s.sizeIn(200, height) == doctest::Approx(size));
 }

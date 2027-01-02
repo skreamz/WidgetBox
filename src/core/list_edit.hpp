@@ -17,7 +17,13 @@ namespace wb::detail {
 inline constexpr const char* kNotEditable = "This item cannot be edited.";
 
 inline bool canEditCell(std::shared_ptr<ListModel> model, ItemKey row, std::size_t column) {
-    return model && row < model->rowCount() && model->canEdit(static_cast<std::size_t>(row), column);
+    return model && row < model->rowCount() && model->enabled(static_cast<std::size_t>(row)) &&
+           model->canEdit(static_cast<std::size_t>(row), column);
+}
+
+// ListModel::enabled for a key that has a row. It does not ask for the row count: a view binds its rows with it.
+inline bool rowEnabled(std::shared_ptr<ListModel> model, ItemKey row) {
+    return !model || model->enabled(static_cast<std::size_t>(row));
 }
 
 inline std::optional<std::string> commitCell(std::shared_ptr<ListModel> model, ItemKey row, std::size_t column,

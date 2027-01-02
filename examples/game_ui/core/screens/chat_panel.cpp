@@ -42,10 +42,9 @@ ChatPanel::ChatPanel() {
 
 void ChatPanel::post(std::string_view who, std::string_view text) {
     std::string line;
-    line.reserve(who.size() + text.size() + 3);
-    if (posted_ > 0) line += '\n';
+    line.reserve(who.size() + text.size() + 2);
     line.append(who).append(": ").append(text);
-    log_->appendText(line);
+    log_->appendLine(line);
     ++posted_;
     wake();
 }

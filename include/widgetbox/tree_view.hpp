@@ -54,8 +54,8 @@ namespace wb {
 /// Model changes: children inserted under a shown, expanded parent are spliced in place (with
 /// their remembered expansion); under a collapsed one only its arrow updates. Removed shown
 /// items leave the rows, the selection and the expansion set (a removed current row moves to
-/// the row now at its index, as in a list); the ids of removed items that were not shown are not
-/// known to the view. When the model answers TreeModel::hasItem, the view finds them: once per
+/// the row now at its index, past disabled ones, as in a list); the ids of removed items that were
+/// not shown are not known to the view. When the model answers TreeModel::hasItem, the view finds them: once per
 /// update, from afterLayout() after a childrenRemoved (and after a reset), it drops every key the
 /// model no longer has from its expansion set and its selection, shown or not (selectionChanged
 /// once when the selection changed), and a running drag of its rows drops them from
@@ -95,6 +95,11 @@ namespace wb {
 /// the arrow toggles once per press); with Alt it expands or collapses the whole subtree. A
 /// double click elsewhere on a parent toggles it (setExpandOnDoubleClick, default true) and
 /// emits activated; on a leaf it only emits activated.
+///
+/// Disabled items (TreeModel::enabled; ItemView, "Disabled rows"): their children have their own state.
+/// One still opens and closes, by its branch arrow, by Left and Right when app code made it current, and
+/// by a screen reader, but not by a double click. Right goes to the first enabled item inside an expanded
+/// one, Left to the nearest enabled item around the current one; without one they are declined.
 ///
 /// Drag and drop (ItemView's; drops on items are on by default): positions name a parent and a
 /// child index under it; a drop into a dragged item's own subtree is refused.
@@ -282,6 +287,7 @@ protected:
     /// Editing in place: the model's canEdit, commitEdit and text for column 0; no other column.
     ///@{
     bool canEditItem(ItemKey key, std::size_t column) const override;
+    bool keyEnabled(ItemKey key) const override;  ///< TreeModel::enabled
     std::optional<std::string> commitItemEdit(ItemKey key, std::size_t column, std::string text) override;
     std::string editText(ItemKey key, std::size_t column) const override;
     std::optional<std::string> modelEditText(ItemKey key, std::size_t column) const override;

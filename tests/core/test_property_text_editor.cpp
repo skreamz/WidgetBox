@@ -11,8 +11,11 @@
 #include <variant>
 #include <vector>
 
+#include "recording_access_bridge.hpp"
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/drag_drop.hpp"
+#include "widgetbox/layout.hpp"
 #include "widgetbox/menu.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/property_grid.hpp"
@@ -648,4 +651,90 @@ TEST_CASE("a grid removed mid-edit drops the typed text without a commit") {
     CHECK(f.things[0].notes == "kept");
     CHECK(f.sets["notes"] == 0);
     CHECK(f.begun.empty());
+}
+
+TEST_CASE("a screen reader's SetText on the text editor applies once, with and without the focus") {
+    for (const bool focused : {false, true}) {
+        CAPTURE(focused);
+        Fixture f({Thing{.notes = "orig"}});
+        wb::UndoStack stack;
+        f.grid.setUndoStack(&stack);
+        f.show();
+        wb::TextEdit& te = f.notes();
+        if (focused) f.editNotes();
+        REQUIRE(wb::test::readerSetsText(f.ctx, te, "one\ntwo"));
+        CHECK(f.things[0].notes == "one\ntwo");
+        CHECK(f.sets["notes"] == 1);
+        f.ctx.update(0);
+        te.focus();
+        f.key(Key::Enter, kPrimary);
+        f.key(Key::Escape);
+        f.win.clearFocus();
+        f.ctx.update(0);
+        f.ctx.update(0);
+        CHECK(f.sets["notes"] == 1);
+        CHECK(stack.count() == 1);
+        stack.undo();
+        CHECK(f.things[0].notes == "orig");
+        f.grid.setUndoStack(nullptr);
+    }
+}
+
+TEST_CASE("a SetText that an edited handler tidies is applied once, as tidied") {
+    Fixture f({Thing{.notes = "orig"}});
+    f.show();
+    wb::TextEdit& te = f.notes();
+    te.onEdited([&te] { te.setText("tidy"); });
+    REQUIRE(wb::test::readerSetsText(f.ctx, te, "one"));
+    f.ctx.update(0);
+    CHECK(f.things[0].notes == "tidy");
+    CHECK(f.sets["notes"] == 1);
+}
+
+TEST_CASE("text dragged out of the text editor without the focus is applied once") {
+    for (const bool refreshes : {false, true}) {
+        CAPTURE(refreshes);
+        Fixture f({Thing{.notes = "hello world"}});
+        f.grid.layout().margin.top = 60;
+        auto& target = f.win.overlay().add<wb::Panel>();
+        target.layout().preferred = wb::Size{200, 40};
+        f.show();
+        wb::TextEdit& te = f.notes();
+        if (refreshes) te.onEdited([&f] { f.grid.refresh(); });
+        target.setDropHandler({.over = [](const wb::DragEvent&) { return wb::DropAction::Move; },
+                               .drop =
+                                   [&f](const wb::DragEvent&, wb::DropAction) {
+                                       f.win.clearFocus();
+                                       return true;
+                                   }});
+        te.focus();
+        te.setSelection({{0, 0}, {0, 6}});
+        f.ctx.update(0);
+        const wb::Vec2 from{te.bounds().x + te.style().padding.left + 8.4f * 2.5f, te.bounds().center().y};
+        const auto ptr = [&f](PointerAction a, wb::Vec2 p) {
+            f.ctx.queueEvent(f.win.id(), wb::PointerEvent{a, wb::PointerType::Mouse, p, 0, 0, 0, {}});
+            f.ctx.update(0);
+        };
+        const wb::Vec2 to = target.bounds().center();
+        ptr(PointerAction::Down, from);
+        ptr(PointerAction::Move, {from.x + 30, from.y});
+        ptr(PointerAction::Move, to);
+        ptr(PointerAction::Up, to);
+        f.ctx.update(0);
+        CHECK(te.text() == "world");
+        CHECK(f.things[0].notes == "world");
+        CHECK(f.sets["notes"] == 1);
+        CHECK(f.ended == std::vector<bool>{true});
+    }
+}
+
+TEST_CASE("a SetText whose edited handler removes the grid applies nothing") {
+    Fixture f({Thing{.notes = "orig"}});
+    f.show();
+    wb::TextEdit& te = f.notes();
+    te.onEdited([&f] { f.grid.remove(); });
+    REQUIRE(wb::test::readerSetsText(f.ctx, te, "one"));
+    f.ctx.update(0);
+    CHECK(f.sets["notes"] == 0);
+    CHECK(f.things[0].notes == "orig");
 }

@@ -77,7 +77,7 @@ The runnable examples are built with `WIDGETBOX_BUILD_EXAMPLES`; among them are 
 
 ## Widgets
 
-WidgetBox has Label, Button, Checkbox, Radio, Switch, Slider, ProgressBar, TextField, Dropdown, ScrollArea, Image, Panel (`panel.setTag("frame")` makes it a frame: a border and no fill), Spacer and Separator, and tooltips on any widget through `Widget::setTooltip` (not a widget of their own: the window shows them in its overlay). `<widgetbox/widgetbox.hpp>` includes them all. Every widget is themeable per type, tag, part and state (see `wb::Theme`). The interactive ones take the mouse, touch, pen and keyboard, and gamepad focus navigation reaches them.
+WidgetBox has Label, Button, Checkbox, Radio, Switch, Slider, ProgressBar, TextField, Dropdown, ScrollArea, Image, Panel (`panel.setTag("frame")` makes it a frame: a border and no fill), WrapRow (a row that goes on in a new line when it is full, for tags and chips), Spacer and Separator, and tooltips on any widget through `Widget::setTooltip` (not a widget of their own: the window shows them in its overlay). `<widgetbox/widgetbox.hpp>` includes them all. Every widget is themeable per type, tag, part and state (see `wb::Theme`). The interactive ones take the mouse, touch, pen and keyboard, and gamepad focus navigation reaches them.
 
 **Checkbox** (and **Radio**, whose siblings under one parent form a group):
 
@@ -87,6 +87,8 @@ box.onToggle([](bool on) { std::printf("grid %s\n", on ? "on" : "off"); });
 box.setChecked(false);  // emits nothing
 ```
 
+`setWrap(true)` lets a long text of a Checkbox, Radio or Switch take several lines.
+
 **Slider** (min, max, value; arrow keys and the D-pad step it):
 
 ```cpp
@@ -95,12 +97,15 @@ volume.setStep(5);
 volume.onChange([](float v) { std::printf("volume %.0f\n", static_cast<double>(v)); });
 ```
 
+`editBegun` and `editEnded` mark one whole drag or key step, and Escape during a drag puts the old value back. `setValueText` gives screen readers words for the value.
+
 **TextField** (single line, with selection, clipboard, undo and inline IME composition; on a phone, focusing it shows the on-screen keyboard):
 
 ```cpp
 auto& name = root.add<wb::TextField>();
 name.setPlaceholder("Your name");
 name.onChange([](const std::string& s) { /* every edit */ }).onSubmit([](const std::string& s) { /* Enter */ });
+name.onCommit([](const std::string& s) { /* a finished edit: Enter, or the focus left */ });
 ```
 
 Text input rules (`TextField` and `TextEdit`) refuse an edit before it lands, so the caret, the selection and the undo history stay as they were. There is no need to fix the text up in `changed`. Each edit passes the filter, then the max length, then the validator:
@@ -112,7 +117,7 @@ Text input rules (`TextField` and `TextEdit`) refuse an edit before it lands, so
 
 A TextEdit's filter also sees the line breaks and tabs that Enter and Tab type. Structured edits (plug-in and formatter edits through `applyEdits`: line moves, auto-indent, completions) bypass the filter and are never trimmed: they are refused whole when they would grow the text past the max length or the validator refuses the result.
 
-Deletions (Backspace, Delete, cut), `setText` from code, and undo and redo are never checked. `setReadOnly(true)` keeps selecting and copying but refuses every edit, shows no on-screen keyboard and gives the theme the `:readonly` state. On a phone, a TextField's `setInputKind` (Email, Url, Phone, Search, Name, ...), `setCapitalization` and `setAutocorrect` pick the keyboard. `setReturnAction` says what Enter does after `submitted`: `Submit` (nothing more), `Next` (focus moves on, as Tab does) or `Done` (the field gives up focus and the keyboard closes). `setReturnKey` labels the Return key, but the SDL3 backend ignores the label on every platform; `ReturnAction` works everywhere. See the [editing widgets guide, section 5](docs/guides/editing-widgets.md#text-input-rules).
+Deletions (Backspace, Delete, cut), `setText` from code, and undo and redo are never checked. `setReadOnly(true)` keeps selecting and copying but refuses every edit, shows no on-screen keyboard and gives the theme the `:readonly` state. On a phone, a TextField's `setInputKind` (Email, Url, Phone, Search, Name, ...), `setCapitalization` and `setAutocorrect` pick the keyboard; a TextEdit has them too, and `setEnterSubmits(true)` makes its Enter send. `setReturnAction` says what Enter does after `submitted`: `Submit` (nothing more), `Next` (focus moves on, as Tab does) or `Done` (the field gives up focus and the keyboard closes). `setReturnKey` labels the Return key, but the SDL3 backend ignores the label on every platform; `ReturnAction` works everywhere. See the [editing widgets guide, section 5](docs/guides/editing-widgets.md#text-input-rules).
 
 ```cpp
 auto& price = form.add<wb::TextField>();
@@ -135,6 +140,8 @@ auto& size = root.add<wb::Dropdown>(std::vector<std::string>{"Small", "Medium", 
 size.setSelected(1);
 size.onChange([&](std::size_t i) { std::printf("%s\n", size.items()[i].c_str()); });
 ```
+
+Typing letters goes to the matching entry, also while the list is closed. `setItemEnabled(i, false)` keeps one entry out of the user's reach.
 
 **ScrollArea** (a vertical column by default; the wheel, touch drags (with a kinetic fling when released fast), the scrollbars and PageUp/PageDown scroll it, and keyboard focus scrolls into view; one with nothing focusable inside becomes a Tab stop whose arrow keys scroll it, see Virtualized views below):
 
@@ -199,7 +206,7 @@ bar.addMenu("&File").addCommand(save);
 
 The data views' virtualization core has a list and a tree that stay smooth at 100 000 rows. It all lives in `widgetbox::core`. The table, the thumbnail grid and drag and drop are below.
 
-- **Models** (`<widgetbox/item_model.hpp>`): abstract `ListModel` and `TreeModel` classes that a host derives from. They are held by `std::shared_ptr`, so a view keeps its model alive and several views can share one. They emit incremental change signals (rows inserted, removed, moved or changed, and reset). Two models are ready-made: `StringListModel`, and `TreeStore` (stable ids). An `ItemKey` names a row: the row index in a list (it shifts on insert, remove and move), the model's id in a tree. `ItemSelection` (`<widgetbox/item_selection.hpp>`) stores keys as ranges, so selecting 100 000 rows is cheap.
+- **Models** (`<widgetbox/item_model.hpp>`): abstract `ListModel` and `TreeModel` classes that a host derives from. They are held by `std::shared_ptr`, so a view keeps its model alive and several views can share one. They emit incremental change signals (rows inserted, removed, moved or changed, and reset). Two models are ready-made: `StringListModel`, and `TreeStore` (stable ids). A model can disable single rows (`enabled`). An `ItemKey` names a row: the row index in a list (it shifts on insert, remove and move), the model's id in a tree. `ItemSelection` (`<widgetbox/item_selection.hpp>`) stores keys as ranges, so selecting 100 000 rows is cheap.
 - **ListView** and **TreeView** (`<widgetbox/list_view.hpp>`, `<widgetbox/tree_view.hpp>`, on `ItemView` in `<widgetbox/item_view.hpp>`):
   - **Rows.** Only the visible rows, plus a small overscan, exist as pooled `ViewItem` widgets, and scrolling rebinds them to other rows. An `ItemDelegate` (`create` once per pooled item, `bind` per row) gives rows any content. All rows have one height (`setRowHeight`, or derived from the row style), unless a function of yours gives each row its own (`setRowHeights`) or the view measures each row's delegate content (`setRowSizing(wb::RowSizing::Measured)`). Both are on `TableView` too.
   - **Selection.** `SelectionMode::NoSelection`, `Single` (default) or `Multi`, with click, Shift-click and Primary-click.
@@ -259,7 +266,7 @@ The `widgetbox_data_views` example is an asset browser built only from these blo
 
 WidgetBox has Unity-like docking inside one window, again all in `widgetbox::core` (the dock drag runs through core's drag session and input routing). Tear-off into OS windows and re-docking across them are below.
 
-- **TabBar** and **TabView** (`<widgetbox/tab_bar.hpp>`): general tabs, usable without docking. Tabs with an icon, a close button and a tooltip; reorder by dragging, drag-out (`dragStarting`), shrinking towards a minimum width, then a scrolling strip with an overflow menu listing every tab; a touch long press drags, a swipe scrolls. A `TabView` pairs a bar with pages; Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown and Ctrl+PageUp cycle them (physical Ctrl on every platform).
+- **TabBar** and **TabView** (`<widgetbox/tab_bar.hpp>`): general tabs, usable without docking. Tabs with an icon, a close button and a tooltip; single tabs can be disabled; reorder by dragging, drag-out (`dragStarting`), shrinking towards a minimum width, then a scrolling strip with an overflow menu listing every tab; a touch long press drags, a swipe scrolls. A `TabView` pairs a bar with pages; Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+PageDown and Ctrl+PageUp cycle them (physical Ctrl on every platform).
 - **Dock layout model** (`<widgetbox/dock_layout.hpp>`): `DockLayout` is plain data (a main tree of horizontal and vertical splits with weights and tab stacks, floating areas, closed panels with their state, the maximised panel) with pure operations (`dockPanelsAt`, `floatDockPanels`, `normalizeDock`, ...) and a text format, `serializeDockLayout` and `parseDockLayout`.
 - **DockSpace, DockArea, DockStack, DockPanel, DockFrame** (`<widgetbox/dock.hpp>`): `space.addPanel("scene", "Scene", {"hierarchy", wb::DockSide::Right, 0.75f})` makes a `DockPanel` (a vertical box: add its content to it) docked beside another panel. The DockSpace rebuilds its stacks and `Splitter`s (tagged `dock`) from the model after every change, moving panels with `moveTo`, so their content, state and focus survive. Drag a tab (or a stack's empty tab-strip area, for the whole stack) onto a tab bar, a stack's centre or sides, the area's edge or the explicit markers, with a live preview; release it over no target to float it in a `DockFrame` (moved by its empty tab strip, resized by its edges and corners, docked back by dropping on a marker while it moves, or by "Dock Back"). Escape cancels a drag, a move or a resize. A double click on a tab maximises its panel; the tab menu offers Maximize/Restore, Float, Dock Back, Dock To... and Close (`setTabMenuBuilder` replaces it). Panels can be closed (`setCanClose` may refuse), shown again where they were (`showPanel`), made non-closable or non-floatable.
 - **Layouts as text**: `space.saveLayout()` returns the layout with each panel's `setStateSaver` output; `space.restoreLayout(text, &errors)` applies it, reusing the widgets of unchanged parts, or refuses it with line-numbered errors and changes nothing. Ids with no registered panel are kept as placeholders (a panel added later with that id lands there); `setDefaultPlacement` says where a closed panel with no remembered place goes back.
@@ -327,10 +334,10 @@ The `widgetbox_editor_shell` example makes Inspector, Console and Project detach
 WidgetBox has the widgets an inspector and a desktop tool edit values with, each usable on its own, and file dialogs drawn by WidgetBox. It all lives in `widgetbox::core`; only `wb::sdl3::FileSystem` and `wb::App::fileSystem()` (which call SDL) are in `widgetbox::sdl3`. The [editing widgets guide](docs/guides/editing-widgets.md) covers edit sessions, scrubbing, number text, the ComboBox's rules, the colour model, paths and writing a `FileSystem`. On the desktop, `AppOptions::nativeFileDialogs` shows the system's own open, save and folder dialogs instead ([windows guide](docs/guides/windows.md), section 6).
 
 - **Edit sessions**: every value widget reports a gesture as `editBegun`, its value signals, then `editEnded(bool committed)`, so a scrub, a typed entry or a colour drag is one undo entry; Escape cancels it and restores the value.
-- **NumberField** and **DragLabel** (`<widgetbox/number_field.hpp>`): Unity-style numeric drag fields. Drag the field (or a `DragLabel` beside it) sideways to scrub it (Shift faster, Alt slower; touch scrubs on a horizontal drag and leaves vertical ones to the scroll area), click it to type a number or an expression (`2*8`; other characters are refused); a range, a step, integers, decimals, a prefix ("X") and a mixed state for multi-object editing. Numbers are parsed and written locale-free (a ',' is a decimal point), and a field never holds NaN or infinity.
+- **NumberField** and **DragLabel** (`<widgetbox/number_field.hpp>`): Unity-style numeric drag fields. Drag the field (or a `DragLabel` beside it) sideways to scrub it (Shift faster, Alt slower; touch scrubs on a horizontal drag and leaves vertical ones to the scroll area), click it to type a number or an expression (`2*8`; other characters are refused); a range, a step, integers, decimals, a prefix ("X"), a suffix ("px") and a mixed state for multi-object editing. Numbers are parsed and written locale-free (a ',' is a decimal point), and a field never holds NaN or infinity.
 - **ComboBox** (`<widgetbox/combo_box.hpp>`): an editable drop-down whose list filters as you type (`Contains`, `Prefix` or `ShowAll`) and never takes focus from the field; `itemChosen` and `committed`; `setCustomTextAllowed(false)` keeps the text to the items.
 - **ColorPicker** and **ColorButton** (`<widgetbox/color_picker.hpp>`): a saturation-value area, hue and alpha strips, old and new previews, hex, RGB or HSV fields and the host's swatches, with HDR colours (`ColorF`, an intensity in stops); `ColorButton` opens one in a popup as one session (Escape there cancels the whole colour edit). `Painter::fillGradient` draws the gradients with no texture.
-- **Form additions**: `TextField::setPassword`, text input rules (`setMaxLength`, `setInputFilter`, `setValidator`, `rejected`) on TextField and TextEdit, `TextField::setReadOnly`, a TextField's edit menu (a right-click) with `undo`, `cut`, `copy` and `paste` for code, keyboard kinds (`setInputKind`, `setCapitalization`, `setAutocorrect`) and Enter actions (`setReturnAction`, `setReturnKey`; see TextField above), `Checkbox::setIndeterminate` (mixed booleans), `ProgressBar::setIndeterminate`, `Slider::setOrientation(wb::Orientation::Vertical)`, movable, resizable dialogs (`Dialog::setMovable`, `setResizable`, `setCardSize`), and the input dialogs (`askText`, `askNumber`, `askChoice`, `confirm`).
+- **Form additions**: `TextField::setPassword`, text input rules (`setMaxLength`, `setInputFilter`, `setValidator`, `rejected`) on TextField and TextEdit, `TextField::setReadOnly`, `TextField::committed` for a finished edit, a TextField's edit menu (a right-click) with `undo`, `cut`, `copy` and `paste` for code, keyboard kinds (`setInputKind`, `setCapitalization`, `setAutocorrect`) and Enter actions (`setReturnAction`, `setReturnKey`; see TextField above), `Checkbox::setIndeterminate` (mixed booleans), `ProgressBar::setIndeterminate`, `Slider::setOrientation(wb::Orientation::Vertical)`, movable, resizable dialogs (`Dialog::setMovable`, `setResizable`, `setCardSize`), and the input dialogs (`askText`, `askNumber`, `askChoice`, `confirm`).
 - **Buttons and switches**: Button content alignment, a trailing icon and checkable (toggle) buttons, `ButtonGroup` (`<widgetbox/button_group.hpp>`) for segmented controls and mode buttons, and `Switch`, an on/off switch.
 - **Dates and times**: `Date` and `TimeOfDay` values with English names that apps replace (`<widgetbox/date_time.hpp>`), the `Calendar` month grid (`<widgetbox/calendar.hpp>`), and `DateField` (a typed date with a calendar popup) and `TimeField` (segments: hours, minutes, seconds, AM/PM) in `<widgetbox/date_field.hpp>`. Both can be empty and take a range.
 - **Paths** (`<widgetbox/path.hpp>`): lexical helpers (`normalizePath`, `joinPath`, `parentPath`, `isPathWithin`, `matchesFilePattern`, ...) that take a `PathStyle`, so Windows rules (case, trailing dots, device names, streams, 8.3 names) are tested on every host. Theme file roots are confined through them.
@@ -383,18 +390,18 @@ The `widgetbox_editor_shell` example's Inspector is a property grid of the objec
 WidgetBox has a general multi-line text editor, usable on its own for logs, consoles, notes and descriptions, in `widgetbox::core`. The [TextEdit guide](docs/guides/text-edit.md) covers the document model, undo, the keys and gestures, read-only logs, wrapping, search syntax and its limits, the find bar and the statistics.
 
 - **TextDocument** (`<widgetbox/text_document.hpp>`): the text, stored in a piece table (a balanced tree of pieces over the loaded text and an append-only buffer, with line-start indexes), so edits cost O(log pieces) plus the bytes touched, also in large files. Positions are a line and a byte column in that line's UTF-8; lines end in `'\n'` (CR and CRLF are normalised on the way in, invalid UTF-8 becomes U+FFFD, and `textWithLineEndings()` writes the file's line ending back). Edits are batches of non-overlapping replacements (`applyEdits`), announced by `adjusting` (views map their selections) and then `changed`. It holds the undo history, with typing and deleting runs merged, explicit groups, a group limit and a byte limit; several views may share one document (`std::shared_ptr`) and its history.
-- **TextEdit** (`<widgetbox/text_edit.hpp>`): a virtual `ScrollArea` view of a document that lays out and paints only the rows in view. IME composition, the clipboard, multiple cursors (Alt+click, Primary+D, Shift+Alt+Up/Down) and column selection (Alt+Shift+drag), undo and redo restoring the selections, Tab indenting (Primary+Tab leaves the editor), soft wrapping at the viewport's width by Unicode's line-breaking rules (`setWrapMode(wb::WrapMode::Viewport)`), a configurable tab width, a placeholder, and read-only mode. For logs, `appendText` adds at the end without touching the undo history and follows the tail, and `setLineLimit` drops the oldest lines.
+- **TextEdit** (`<widgetbox/text_edit.hpp>`): a virtual `ScrollArea` view of a document that lays out and paints only the rows in view. IME composition, the clipboard, multiple cursors (Alt+click, Primary+D, Shift+Alt+Up/Down) and column selection (Alt+Shift+drag), undo and redo restoring the selections, Tab indenting (Primary+Tab leaves the editor), soft wrapping at the viewport's width by Unicode's line-breaking rules (`setWrapMode(wb::WrapMode::Viewport)`), a configurable tab width, a placeholder, and read-only mode. For logs, `appendLine` and `appendText` add at the end without touching the undo history and follow the tail, and `setLineLimit` drops the oldest lines.
 - **Find and replace** (`<widgetbox/text_search.hpp>`, and TextEdit's find bar, `TextFindBar`): literal, case-sensitive, whole-word and regular-expression search. The regular expressions run on WidgetBox's own linear-time engine (a Pike VM: no backtracking, no recursion on the input, one line per match, a step budget), not `std::regex`. Primary+F opens the bar, Primary+H adds the replace row; the matches are found in budgeted slices across frames, the visible lines first; Replace All is one undo step. `findAll` and `findNext` also work on a document without a view.
 
 ```cpp
 auto& console = panel.add<wb::TextEdit>();
 console.setReadOnly(true).setLineLimit(10000).setWrapMode(wb::WrapMode::Viewport);
-console.appendText("Build started");  // keeps the undo history; follows the tail when at the bottom
-console.appendText("\nCompiling 12 files");  // each later line starts with its '\n': the newest is last
+console.appendLine("Build started");  // keeps the undo history; follows the tail when at the bottom
+console.appendLine("Compiling 12 files");  // each on a line of its own: the newest is last
 
 auto& notes = panel.add<wb::TextEdit>("first line\nsecond line");
 notes.setPlaceholder("Notes");
-notes.onEdited([&] { markDirty(); });  // user edits only: never appendText or setText
+notes.onEdited([&] { markDirty(); });  // user edits only: never appendLine or setText
 notes.setSearch("line", {.wholeWord = true});  // highlights the matches; Primary+F opens the bar
 ```
 
@@ -406,7 +413,7 @@ Known gaps: in a TextEdit Arabic letters do not join across a direction mark or 
 
 ### TextEdit's extension hooks
 
-`TextEdit` has the public hooks a code editor is built from, in `widgetbox::core`; `widgetbox::code` (lexers, completion, diagnostics; below) is built from them alone, which a contract test checks. The [TextEdit guide](docs/guides/text-edit.md), sections 8 to 15, covers each hook's data model, mapping rules, theme classes and signals, and how to build a code module from them.
+`TextEdit` has the public hooks a code editor is built from, in `widgetbox::core`; `widgetbox::code` (lexers, completion, diagnostics; below) is, apart from the phone keyboard's defaults, built from them alone, which a contract test checks. The [TextEdit guide](docs/guides/text-edit.md), sections 8 to 15, covers each hook's data model, mapping rules, theme classes and signals, and how to build a code module from them.
 
 - **Push, not pull.** The host pushes data; the TextEdit stores it, moves it through every document change (before `changed`) and paints it. No host code runs in layout or paint. Everything is themed by class through the virtual types `TextSpan.<class>`, `TextDecoration.<class>` and `GutterMarker.<class>`.
 - **Styled ranges** (`spanClass`, `spanLayer`, `setLineSpans`, `setSpanStyle`): foreground, background and font family (weight) per span, in prioritised layers; `visibleLines()` and `visibleLinesChanged` let a highlighter lex what is shown first.
@@ -431,7 +438,7 @@ Known gaps: the line being composed by an IME is painted without spans (it is dr
 
 ### The code module
 
-`widgetbox::code` is an optional library (`option(WIDGETBOX_CODE ... ON)`, the package component `code`) that turns a `TextEdit` into a code editor, built from TextEdit's public hooks alone; the toolkit is complete without it. The [code module guide](docs/guides/code.md) covers the lexers, the highlighter's algorithm and budgets, the editing plug-ins, the language-service interface (with a host service walked through), `CodeEditor`, snippets, theming and the limits.
+`widgetbox::code` is an optional library (`option(WIDGETBOX_CODE ... ON)`, the package component `code`) that turns a `TextEdit` into a code editor, built from TextEdit's public hooks alone, apart from the phone keyboard's defaults; the toolkit is complete without it. The [code module guide](docs/guides/code.md) covers the lexers, the highlighter's algorithm and budgets, the editing plug-ins, the language-service interface (with a host service walked through), `CodeEditor`, snippets, theming and the limits.
 
 - **Lexers** (`<widgetbox/code/lexer.hpp>`): hand-written, incremental, one line at a time (`lexLine(line, inState) -> outState`), for Lua 5.4, Python 3.12, C and C++26, and C# 12 (`luaLexer()`, `lexerForName("python")`, `lexerForPath("main.cpp")`); a public interface, so a variant such as Luau is the host's. No tree-sitter.
 - **Highlighter**: re-lexes from an edited line until the lexer state matches again, the view first and the rest in idle slices of bounded lines and bytes, so typing in a 100 000-line file lexes a line.
@@ -800,7 +807,7 @@ if (!wb::text::addSystemEmoji(fonts)) fonts.addFallbackFontFile("assets/MyEmoji.
 fonts.addFallbackFontFile("assets/NotoSansJP-Regular.ttf");  // mapped, not copied
 ```
 
-Text is ordered, broken into lines and split into characters by Unicode's rules (UAX #9, #14 and #29): Hebrew and Arabic with numbers and English names in them read in the right order, and Chinese and Japanese lines break between characters. Thai, Lao, Khmer and Burmese lines break at words once the app gives a dictionary (`Context::setWordBreaker`). Inter has the Latin, Greek and Cyrillic letters; other scripts need a font. See [Languages](docs/guides/languages.md), section 8.
+Text is ordered, broken into lines and split into characters by Unicode's rules (UAX #9, #14 and #29): Hebrew and Arabic with numbers and English names in them read in the right order, and Chinese and Japanese lines break between characters. Korean words can be kept whole (`Context::setKeepKoreanWords`), and `wb::keepLeftToRight` keeps a sum or a phone number in order inside Arabic or Hebrew text. Thai, Lao, Khmer and Burmese lines break at words once the app gives a dictionary (`Context::setWordBreaker`). Inter has the Latin, Greek and Cyrillic letters; other scripts need a font. See [Languages](docs/guides/languages.md), section 8.
 
 The properties, the markup and which widgets draw decorations are in the [theming guide](docs/guides/theming.md), section 4.
 

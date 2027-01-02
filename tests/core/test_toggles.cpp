@@ -1,7 +1,11 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <limits>
+#include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -41,6 +45,71 @@ struct PartSwitch : wb::Switch {
 wb::Rect trackOf(const wb::Switch& s) {
     const wb::Rect c = s.bounds().inset(s.style().padding);
     return {c.x, c.y + (c.h - 20) * 0.5f, 36, 20};
+}
+
+// --- wrapped text ---
+
+constexpr float kInf = std::numeric_limits<float>::infinity();
+constexpr wb::Color kBoxColor{9, 99, 199, 255}, kTextColor{201, 11, 21, 255};
+
+// The size of what stands before the text, and its part.
+template <class T>
+constexpr wb::Size kMark{16, 16};
+template <>
+constexpr wb::Size kMark<wb::Switch>{36, 20};
+template <class T>
+constexpr const char* kMarkPart = "indicator";
+template <>
+constexpr const char* kMarkPart<wb::Switch> = "track";
+
+// One T at the window's top left, `size` large (0: its own size on that axis), with a text of 6 x 12
+// cells at font size 10 (a line is shorter than the box), 12 x 24 at 20, and no padding.
+template <class T>
+struct Wrapped {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{400, 300}});
+    T& w;
+    Wrapped(const std::string& text, wb::Size size, float fontSize = 20, bool wrap = true)
+        : w(win.root().template add<wb::Canvas>().template add<T>(text)) {
+        ctx.setFontProvider(std::make_unique<wb::MonoTestFont>());
+        w.setWrap(wrap);
+        if (size.w > 0) w.layout().preferred.w = size.w;
+        if (size.h > 0) w.layout().preferred.h = size.h;
+        w.setStylePatch(wb::StylePatch{.foreground = kTextColor, .padding = wb::Insets{}, .fontSize = fontSize});
+        w.setStylePatch(kMarkPart<T>, {}, wb::StylePatch{.background = kBoxColor, .borderWidth = 0.f, .radius = 0.f});
+        ctx.update(1);
+    }
+    // The box around everything drawn in `c`.
+    std::optional<wb::Rect> painted(wb::Color c) {
+        ctx.update(1);
+        float x0 = HUGE_VALF, y0 = HUGE_VALF, x1 = -HUGE_VALF, y1 = -HUGE_VALF;
+        for (const auto& v : ctx.paintWindow(win).vertices) {
+            if (v.color != c.packABGR()) continue;
+            x0 = std::min(x0, v.pos.x);
+            y0 = std::min(y0, v.pos.y);
+            x1 = std::max(x1, v.pos.x);
+            y1 = std::max(y1, v.pos.y);
+        }
+        if (x0 > x1) return std::nullopt;
+        return wb::Rect{x0, y0, x1 - x0, y1 - y0};
+    }
+};
+
+void checkSameDrawList(const wb::DrawList& a, const wb::DrawList& b) {
+    REQUIRE(a.vertices.size() == b.vertices.size());
+    REQUIRE(a.commands.size() == b.commands.size());
+    CHECK(a.indices == b.indices);
+    bool same = true;
+    for (std::size_t i = 0; i < a.vertices.size(); ++i)
+        same = same && a.vertices[i].pos == b.vertices[i].pos && a.vertices[i].uv == b.vertices[i].uv &&
+               a.vertices[i].color == b.vertices[i].color;
+    CHECK(same);
+    for (std::size_t i = 0; i < a.commands.size(); ++i) {
+        CHECK(a.commands[i].clip == b.commands[i].clip);
+        CHECK(a.commands[i].effect == b.commands[i].effect);
+        CHECK(a.commands[i].indexOffset == b.commands[i].indexOffset);
+        CHECK(a.commands[i].indexCount == b.commands[i].indexCount);
+    }
 }
 
 }  // namespace
@@ -699,4 +768,214 @@ TEST_CASE("a Switch paints its track and thumb") {
     CHECK(tx1 - tx0 == doctest::Approx(36 * s).epsilon(0.1));
     CHECK(hx1 - hx0 == doctest::Approx(16 * s).epsilon(0.15));
     CHECK((hx0 + hx1) * 0.5f == doctest::Approx((sw.thumbRect().x + 8) * s).epsilon(0.02));
+}
+
+TEST_CASE_TEMPLATE("toggles: a wrapped text takes more lines and grows the widget", T, wb::Checkbox, wb::Radio,
+                   wb::Switch) {
+    const float before = kMark<T>.w + 8;
+    Wrapped<T> f("abcd ef gh", {}, 20, false);
+    CHECK_FALSE(f.w.wrap());
+    // Off: one line, whatever the room.
+    CHECK(f.w.measure({before + 60, kInf}) == wb::Size{before + 120, 24});
+    CHECK(f.w.measure({0, kInf}) == wb::Size{before + 120, 24});
+
+    T& same = f.w.setWrap(true);
+    CHECK(&same == &f.w);
+    CHECK(f.w.wrap());
+    // "abcd", "ef gh": spaces at a line's end take no room.
+    CHECK(f.w.measure({before + 60, kInf}) == wb::Size{before + 60, 48});
+    CHECK(f.w.measure({before + 59, kInf}) == wb::Size{before + 48, 72});
+    CHECK(f.w.measure({before + 120, kInf}) == wb::Size{before + 120, 24});
+    CHECK(f.w.measure({kInf, kInf}) == wb::Size{before + 120, 24});
+    // No room: a word a line.
+    CHECK(f.w.measure({0, kInf}) == wb::Size{before + 48, 72});
+    // The padding comes off the room first.
+    f.w.setStylePatch(wb::StylePatch{.padding = wb::Insets{3, 4, 5, 6}, .fontSize = 20});
+    f.ctx.update(1);
+    CHECK(f.w.measure({before + 68, kInf}) == wb::Size{before + 68, 58});
+    CHECK(f.w.measure({before + 67, kInf}) == wb::Size{before + 56, 82});
+    f.w.setWrap(false);
+    CHECK(f.w.measure({before + 68, kInf}) == wb::Size{before + 128, 34});
+}
+
+TEST_CASE_TEMPLATE("toggles: setWrap and a new text lay out again", T, wb::Checkbox, wb::Radio, wb::Switch) {
+    const float width = kMark<T>.w + 8 + 60;
+    Wrapped<T> f("abcd ef gh", {width, 0}, 20, false);
+    CHECK(f.w.bounds().h == doctest::Approx(24));
+    f.w.setWrap(true);
+    f.ctx.update(0);
+    CHECK(f.w.bounds().h == doctest::Approx(48));
+    f.w.setText("abcd ef gh ij");
+    f.ctx.update(0);
+    CHECK(f.w.bounds().h == doctest::Approx(72));
+    f.w.setWrap(false);
+    f.ctx.update(0);
+    CHECK(f.w.bounds().h == doctest::Approx(24));
+}
+
+TEST_CASE_TEMPLATE("toggles: the box stands beside the first line", T, wb::Checkbox, wb::Radio, wb::Switch) {
+    const wb::Size mark = kMark<T>;
+    struct Case {
+        float fontSize, cell, line, height;  // height 0: its own
+        float boxY, textY;
+    };
+    const Case cases[] = {
+        {20, 12, 24, 0, (24 - mark.h) * 0.5f, 0},    // a line taller than the box
+        {20, 12, 24, 100, 26 + (24 - mark.h) * 0.5f, 26},  // with room to spare: the two lines are centred
+        {10, 6, 12, 60, 18 + (12 - mark.h) * 0.5f, 18},
+        {10, 6, 12, 0, 0, 0},                        // a line shorter than the box: not above the content
+        {5, 3, 6, 0, 0, (mark.h - 12) * 0.5f},       // both lines shorter than the box
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.fontSize);
+        CAPTURE(c.height);
+        Wrapped<T> f("abcd ef", {mark.w + 8 + 4 * c.cell, c.height}, c.fontSize);
+        const auto box = f.painted(kBoxColor);
+        const auto text = f.painted(kTextColor);
+        REQUIRE(box);
+        REQUIRE(text);
+        CHECK(box->x == doctest::Approx(0));
+        CHECK(box->y == doctest::Approx(c.boxY));
+        CHECK(box->w == doctest::Approx(mark.w));
+        CHECK(box->h == doctest::Approx(mark.h));
+        // Glyphs fill their cells in MonoTestFont's width, and stand in the two lines.
+        CHECK(text->x == doctest::Approx(mark.w + 8));
+        CHECK(text->y >= c.textY - 0.01f);
+        CHECK(text->y < c.textY + c.line);
+        CHECK(text->y + text->h > c.textY + c.line);
+        CHECK(text->y + text->h <= c.textY + 2 * c.line + 0.01f);
+        if (c.height == 0) CHECK(f.w.bounds().h == doctest::Approx(std::max(mark.h, 2 * c.line)));
+    }
+}
+
+TEST_CASE_TEMPLATE("toggles: in a stretched Row one line and two lines have the same middle", T, wb::Checkbox,
+                   wb::Radio, wb::Switch) {
+    const float before = kMark<T>.w + 8;
+    wb::Context ctx;
+    ctx.setFontProvider(std::make_unique<wb::MonoTestFont>());
+    auto& w = ctx.createWindow({.size{400, 100}});
+    auto& row = w.root().add<wb::Row>();
+    constexpr wb::Color kColors[] = {{201, 11, 21, 255}, {21, 11, 201, 255}};
+    T* toggles[2] = {};
+    for (int i = 0; i < 2; ++i) {
+        T& t = row.template add<T>(i == 0 ? "abcd" : "abcd abcd");
+        t.setWrap(true);
+        t.layout().preferred.w = before + 48;
+        t.setStylePatch(wb::StylePatch{.foreground = kColors[i], .padding = wb::Insets{}, .fontSize = 20});
+        toggles[i] = &t;
+    }
+    ctx.update(1);
+    float middle[2] = {};
+    for (int i = 0; i < 2; ++i) {
+        REQUIRE(toggles[i]->bounds().h == doctest::Approx(100));
+        float y0 = HUGE_VALF, y1 = -HUGE_VALF;
+        for (const auto& v : ctx.paintWindow(w).vertices) {
+            if (v.color != kColors[i].packABGR()) continue;
+            y0 = std::min(y0, v.pos.y);
+            y1 = std::max(y1, v.pos.y);
+        }
+        REQUIRE(y0 < y1);
+        middle[i] = (y0 + y1) * 0.5f;
+        CHECK(y1 - y0 == doctest::Approx(i == 0 ? 24.f : 48.f));
+    }
+    CHECK(middle[0] == doctest::Approx(50));
+    CHECK(middle[1] == doctest::Approx(50));
+}
+
+TEST_CASE_TEMPLATE("toggles: a wrapped toggle with a padding of its own on each side", T, wb::Checkbox, wb::Radio,
+                   wb::Switch) {
+    const wb::Size mark = kMark<T>;
+    for (const bool room : {false, true}) {  // 32 more than the two lines need, or none
+        CAPTURE(room);
+        Wrapped<T> f("abcd ef", {3 + mark.w + 8 + 48 + 5, room ? 90.f : 0.f});
+        f.w.setStylePatch(wb::StylePatch{.foreground = kTextColor, .padding = wb::Insets{3, 4, 5, 6}, .fontSize = 20});
+        f.ctx.update(1);
+        CHECK(f.w.bounds().h == doctest::Approx(room ? 90 : 58));
+        const auto box = f.painted(kBoxColor);
+        const auto text = f.painted(kTextColor);
+        REQUIRE(box);
+        REQUIRE(text);
+        const float top = room ? 20 : 4;
+        CHECK(box->x == doctest::Approx(3));
+        CHECK(box->y == doctest::Approx(top + (24 - mark.h) * 0.5f));
+        CHECK(text->x == doctest::Approx(3 + mark.w + 8));
+        CHECK(text->y >= top - 0.01f);
+        CHECK(text->y < top + 24);
+        CHECK(text->y + text->h > top + 24);
+        CHECK(text->y + text->h <= top + 48.01f);
+    }
+}
+
+TEST_CASE("toggles: a wrapped Switch's thumb stays in its track") {
+    Wrapped<wb::Switch> f("abcd ef", {36 + 8 + 48, 0});
+    REQUIRE(f.w.bounds().h == doctest::Approx(48));
+    CHECK(f.w.thumbRect() == wb::Rect{2, 4, 16, 16});
+}
+
+TEST_CASE_TEMPLATE("toggles: a wrapped text that gets too little height is cut at its end", T, wb::Checkbox, wb::Radio,
+                   wb::Switch) {
+    Wrapped<T> f("abcd ef", {kMark<T>.w + 8 + 48, 30});
+    const auto text = f.painted(kTextColor);
+    REQUIRE(text);
+    CHECK(text->y >= 0);
+    CHECK(text->y < 24);
+    bool clipped = false;
+    for (const auto& c : f.ctx.paintWindow(f.win).commands)
+        clipped = clipped || (c.clip.y >= 0 && c.clip.y + c.clip.h <= 30.01f && c.clip.h > 0);
+    CHECK(clipped);
+}
+
+TEST_CASE_TEMPLATE("toggles: a one-line wrapped toggle looks as an unwrapped one", T, wb::Checkbox, wb::Radio,
+                   wb::Switch) {
+    for (const float fontSize : {10.f, 20.f})
+        for (const wb::Size size : {wb::Size{}, wb::Size{200, 0}, wb::Size{200, 60}, wb::Size{200, 10}}) {
+            CAPTURE(fontSize);
+            CAPTURE(size.w);
+            CAPTURE(size.h);
+            Wrapped<T> on("abc de", size, fontSize), off("abc de", size, fontSize, false);
+            CHECK(on.w.bounds() == off.w.bounds());
+            checkSameDrawList(on.ctx.paintWindow(on.win), off.ctx.paintWindow(off.win));
+        }
+}
+
+TEST_CASE_TEMPLATE("toggles: a tap on the last line toggles", T, wb::Checkbox, wb::Radio, wb::Switch) {
+    const float before = kMark<T>.w + 8;
+    Wrapped<T> f("abcd ef", {before + 48, 0});
+    int n = 0;
+    f.w.onToggle([&](bool) { ++n; });
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{wb::PointerAction::Down, wb::PointerType::Touch, {before + 6, 40}, 0});
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{wb::PointerAction::Up, wb::PointerType::Touch, {before + 6, 40}, 0});
+    f.ctx.update(0);
+    CHECK(f.w.checked());
+    CHECK(n == 1);
+}
+
+TEST_CASE_TEMPLATE("toggles: a wrapped toggle in a Column and in a Row with minContent", T, wb::Checkbox, wb::Radio,
+                   wb::Switch) {
+    const float before = kMark<T>.w + 8;
+    const wb::StylePatch plain{.padding = wb::Insets{}, .fontSize = 20};
+    wb::Context ctx;
+    auto& w = ctx.createWindow({.size{before + 60, 400}});
+    SUBCASE("in a Column it gets the height its lines need") {
+        auto& col = w.root().template add<wb::Column>();
+        auto& t = col.template add<T>("abcd ef gh");
+        t.setWrap(true);
+        t.setStylePatch(plain);
+        auto& below = col.template add<wb::Label>("x");
+        ctx.update(0);
+        CHECK(t.bounds().h == doctest::Approx(48));
+        CHECK(below.bounds().y == doctest::Approx(48));
+    }
+    SUBCASE("in a Row it shrinks to its widest word and no further") {
+        auto& row = w.root().template add<wb::Row>();
+        auto& t = row.template add<T>("abcd ef gh");
+        t.setWrap(true);
+        t.setStylePatch(plain);
+        t.layout().minContent = true;
+        t.layout().crossAlign = wb::Align::Start;
+        row.template add<wb::Label>("x").layout().minSize.w = before + 60;  // leaves it no room
+        ctx.update(0);
+        CHECK(t.bounds().w == doctest::Approx(before + 48));
+        CHECK(t.bounds().h == doctest::Approx(72));
+    }
 }

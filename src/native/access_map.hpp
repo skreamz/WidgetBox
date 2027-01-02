@@ -106,6 +106,14 @@ std::optional<AccessAction> fromAndroidAction(int action);
 // iosActivateAction: focusing it lets the keyboard edit it).
 std::optional<AccessAction> fromAndroidAction(int action, const AccessActions& has);
 
+// ---- Every platform but Android ----
+
+// The description as AT-SPI (Description), macOS (accessibilityHelp) and UIA (HelpText) give it, which
+// have no field for a text field's max length: info.description (the app's own, or the invalid reason),
+// then "At most 12 characters" for a node with info.maxLength. Empty: neither. iosHintText ends in the
+// same way. Android has a field: android_node::kMaxLength.
+std::string descriptionText(const AccessInfo& info, const Strings& strings);
+
 // ---- iOS ----
 
 // The UIAccessibilityTraits of a node, one flag per trait.
@@ -158,7 +166,7 @@ std::optional<AccessAction> iosActivateAction(const AccessActions& a);
 std::string iosValueText(const AccessInfo& info, const Strings& strings);
 // accessibilityHint's text: info.description, with ", invalid" after it for a node with
 // states.invalid (iOS has no invalid trait): "Not a date, invalid", or "invalid" alone when there
-// is no description. Empty: no hint.
+// is no description. The max length comes last, as in descriptionText. Empty: no hint.
 std::string iosHintText(const AccessInfo& info, const Strings& strings);
 
 // UIAccessibilityScrollDirection's values.

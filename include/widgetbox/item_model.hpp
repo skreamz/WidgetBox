@@ -52,6 +52,13 @@ public:
     /// changing nothing. Default: refuses with "This item cannot be edited."; for that text,
     /// or an empty message, a view shows StringId::ItemNotEditable of its Context::strings.
     virtual std::optional<std::string> commitEdit(std::size_t row, std::size_t column, std::string text);
+    /// Whether the user can select, activate, edit and drag this row (default true); ItemView, "Disabled
+    /// rows", says what a view does with one that is disabled. Emit rowsChanged when an answer changes.
+    /// It should only answer: views ask it when they show a row and when the user does something with
+    /// one, and for every row of the range in Select All and in each Shift+click or Shift+arrow, so it
+    /// has to be cheap. A view that lost its current row asks from within rowsRemoved: answer for the
+    /// rows as they are after the change.
+    virtual bool enabled(std::size_t row) const;
 
     Signal<std::size_t, std::size_t> rowsInserted;  ///< first, count
     Signal<std::size_t, std::size_t> rowsRemoved;   ///< first, count
@@ -81,8 +88,14 @@ public:
     bool canEdit(std::size_t row, std::size_t column) const override;
     /// set(row, text), which emits rowsChanged. Accepts any text, empty included.
     std::optional<std::string> commitEdit(std::size_t row, std::size_t column, std::string text) override;
+    /// As setEnabled left it; true for every other row.
+    bool enabled(std::size_t row) const override;
 
-    void setRows(std::vector<std::string> rows);  ///< emits reset
+    void setRows(std::vector<std::string> rows);  ///< emits reset; every row is enabled again
+    /// Whether the user can use the row (default true). It stays with the row's text through insert,
+    /// remove, move and set. Emits rowsChanged when it changes. Throws std::out_of_range for a row that
+    /// does not exist.
+    void setEnabled(std::size_t row, bool on);
     /// Inserts before `row`; a row past the end appends (as remove clamps).
     void insert(std::size_t row, std::string text);
     /// Removes up to `count` rows from `row`, clamped to the rows that exist. Nothing to remove
@@ -116,6 +129,7 @@ public:
 
 private:
     std::vector<std::string> rows_;
+    std::vector<bool> disabled_;  ///< per row; empty until one is disabled
     /// Counts the changes that give rows new numbers. Shared with a running moveRows, which reads it
     /// after each step.
     std::shared_ptr<std::uint64_t> renumbered_ = std::make_shared<std::uint64_t>(0);
@@ -142,6 +156,12 @@ public:
     virtual std::optional<std::string> editText(ItemKey item, std::size_t column) const;
     /// The user's new text (as ListModel::commitEdit, with itemChanged as the change signal).
     virtual std::optional<std::string> commitEdit(ItemKey item, std::size_t column, std::string text);
+    /// Whether the user can select, activate, edit and drag this item (as ListModel::enabled, with
+    /// itemChanged as the change signal). A disabled item still opens and closes, and says nothing
+    /// about its children. A view may ask from within childrenRemoved: a model that removes several
+    /// items before it signals may then be asked about one that is already gone, and has to answer for
+    /// it too (any answer does). Default true.
+    virtual bool enabled(ItemKey item) const;
     /// Whether the model still has `key` (kRootItem: true). The default cannot tell (nullopt); a
     /// model that answers lets a TreeView drop the keys of removed items it never showed from its
     /// expansion set and selection, and a running drag drop them. Cheap, no side effects (it may
@@ -183,8 +203,8 @@ public:
 ///
 /// Unknown keys: add throws std::invalid_argument for an unknown parent (it cannot create the
 /// item); remove, setText and setIcon ignore an unknown key and kRootItem (removing something
-/// already gone is harmless); move returns false; parentOf and indexOf return nullopt (as they do
-/// for kRootItem, which has no parent).
+/// already gone is harmless), and so does setEnabled; move returns false; parentOf and indexOf
+/// return nullopt (as they do for kRootItem, which has no parent).
 class TreeStore : public TreeModel {
 public:
     /// index past the end (the default) appends.
@@ -211,6 +231,9 @@ public:
     bool moveItems(std::span<const ItemKey> items, ItemKey newParent, std::size_t index);
     void setText(ItemKey item, std::string text);
     void setIcon(ItemKey item, std::optional<Icon> icon);
+    /// Whether the user can use the item (default true); its children have their own. Emits itemChanged
+    /// when it changes.
+    void setEnabled(ItemKey item, bool on);
 
     bool contains(ItemKey item) const;  ///< false for kRootItem
     /// The item's parent (kRootItem for a top-level item); nullopt for an unknown key or kRootItem.
@@ -230,6 +253,8 @@ public:
     bool canEdit(ItemKey item, std::size_t column) const override;
     /// setText(item, text), which emits itemChanged. Accepts any text, empty included.
     std::optional<std::string> commitEdit(ItemKey item, std::size_t column, std::string text) override;
+    /// As setEnabled left it; true for an unknown key.
+    bool enabled(ItemKey item) const override;
     /// contains(key) or kRootItem.
     std::optional<bool> hasItem(ItemKey key) const override;
 
@@ -243,6 +268,7 @@ private:
         mutable std::size_t index = 0;
         /// children[0, validPrefix) have a correct `index`.
         mutable std::size_t validPrefix = 0;
+        bool enabled = true;
     };
     friend struct TestAccess;
 

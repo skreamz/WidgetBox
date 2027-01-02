@@ -151,6 +151,9 @@ bool SelectionHandle::handleEvent(const Event& e) {
             return true;
         }
         if (dragging_ || pe->button != 0) return true;  // one finger per handle
+        // A lost drag's end is told now, not at the next layout, during this one; it may hide the handle.
+        if (std::exchange(dropOwed_, false)) owner_->dropFinished(*this);
+        if (!owner_ || !holdsCapture(*pe)) return true;
         dragging_ = true;
         moved_ = false;
         dragId_ = pe->pointerId;

@@ -83,12 +83,23 @@ namespace detail {
 // and exposes the popup as expandable, with Expand and Collapse.
 class DateText final : public TextField {
 public:
-    explicit DateText(std::string text) : TextField(std::move(text)) { setTextDirection(TextDirection::LeftToRight); }
+    explicit DateText(std::string text) : TextField(std::move(text)) {
+        setTextDirection(TextDirection::LeftToRight);
+        changed.connect([this](const std::string&) {
+            if (!hasFocus()) blurOwed_ = true;  // no blur will follow
+            // The owner waits for the end of an entry, and this may have been it.
+            const DateField* f = owner();
+            if (blurOwed_ || (f && f->followOwed_)) requestAfterLayout();
+        });
+    }
 
     bool beingComposed() const { return composing(); }
     void setDateFilter(std::function<bool(char32_t)> f) { setBaseInputFilter(std::move(f)); }
 
     bool handleEvent(const Event& e) override {
+        // A host may send the event itself, and the handlers may remove the DateField.
+        std::optional<Context::DispatchGuard> guard;
+        if (Context* c = context()) guard.emplace(*c);
         if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && !k->repeat && hasFocus() && !composing()) {
             const bool plain = !k->mods.alt && !k->mods.ctrl && !k->mods.super && !k->mods.shift;
             const bool alt = k->mods.alt && !k->mods.ctrl && !k->mods.super && !k->mods.shift;
@@ -115,6 +126,7 @@ protected:
     }
     void afterLayout() override {
         TextField::afterLayout();
+        if (removalPendingFor(*this)) return;  // by a handler of `committed`
         if (DateField* f = owner(); f && f->followOwed_) f->followRegion();
         if (!blurOwed_ || (!hasFocus() && internalFocusHeld())) return;
         blurOwed_ = false;
@@ -122,13 +134,6 @@ protected:
         std::optional<Context::DispatchGuard> guard;
         if (Context* c = context()) guard.emplace(*c);
         if (DateField* f = owner()) f->commitText();  // user code
-    }
-    void internalCommandEdited() override {
-        // The owner waits for the end of an entry, and this may have been it.
-        if (const DateField* f = owner(); f && f->followOwed_) requestAfterLayout();
-        if (hasFocus()) return;
-        blurOwed_ = true;
-        requestAfterLayout();
     }
     void describeAccessibility(AccessInfo& out) const override {
         TextField::describeAccessibility(out);
@@ -166,6 +171,18 @@ protected:
             if (!f || !f->isOpen()) return false;
             f->close();
             return true;
+        case AccessAction::SetText: {
+            // Commits as Enter does, after the handlers of `committed`, which may tidy the text.
+            const std::weak_ptr<int> token = life_;
+            const std::string before = text();
+            if (!TextField::performAccessibilityAction(action, args)) return false;
+            if (token.expired() || removalPendingFor(*this)) return true;
+            // Refused: the user's entry goes on, in the format it was typed in.
+            if (text() == before && before != singleLineText(args.text)) return true;
+            blurOwed_ = false;
+            if (DateField* now = owner()) now->commitText();  // last: user code
+            return true;
+        }
         default: return TextField::performAccessibilityAction(action, args);
         }
     }
@@ -189,7 +206,8 @@ private:
         f->followOwed_ = true;
         requestAfterLayout();
     }
-    bool blurOwed_ = false;
+    bool blurOwed_ = false;  ///< the DateField is still to read the text: after a blur, or an edit without the focus
+    std::shared_ptr<int> life_ = std::make_shared<int>(0);  ///< expires with this field
     mutable bool naming_ = false;  ///< the DateField's name is being asked for
 };
 

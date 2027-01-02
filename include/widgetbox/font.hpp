@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -36,6 +37,31 @@ enum class TextDirection : std::uint8_t {
     RightToLeft,  ///< right to left, whatever the text holds
 };
 
+/// `text` between two invisible marks that keep it left to right inside Arabic or Hebrew text, and
+/// keep its letters from changing the order of the text around it. For a sum, a score or a phone
+/// number, whose signs would otherwise trade places:
+/// @code
+/// label.setText("\u0627\u0644\u0646\u062A\u064A\u062C\u0629 " + wb::keepLeftToRight("3 - 1 = 2"));
+/// @endcode
+/// It suits a piece of a larger text, and a whole text whose widget reads right to left. When the
+/// widget shows nothing but such text, setTextDirection(TextDirection::LeftToRight) on it is enough,
+/// and leaves the text as it is. Neither keeps the order of signs beside a Hebrew or Arabic letter inside
+/// the piece itself.
+///
+/// For text that is shown, such as a label's: don't use it for the text of a field, or for text that is
+/// parsed or compared later. The marks (U+2066 and U+2069) take no room, but they are part of the text: a
+/// copy, a search and a maximum length see them, and Backspace deletes them one by one.
+///
+/// Each line gets its own pair, with the line breaks outside, and an empty line gets none. A line ends at any
+/// of Unicode's line and paragraph ends, a lone "\r" or U+2028 too. Isolates left open in a line (U+2066 to
+/// U+2068) are closed at its end, and closing marks (U+2069) without an opening are dropped, so no mark in
+/// the text reaches past it. Everything else stays, invalid bytes too. The older marks U+202A to U+202E also
+/// stay, and still turn the order inside the piece. A line that is already kept left to right gets no
+/// second pair. A tab still moves the way the paragraph reads, so columns set with tabs need the widget's
+/// direction instead. Numbers in the digits U+0660 to U+0669 still follow each other from the right, as
+/// Arabic writes them.
+std::string keepLeftToRight(std::string_view text);
+
 /// Finds the words in text that is written without spaces and needs a dictionary for it: Thai, Lao,
 /// Khmer, Burmese and their relatives. `word` is a run of such text (at most 2048 bytes of UTF-8;
 /// a longer run comes in parts). The function appends to `breaks`, which is empty, the byte offsets
@@ -57,9 +83,9 @@ struct TextOptions {
     float maxWidth = std::numeric_limits<float>::infinity();
     /// Lines break by Unicode's rules (UAX #14): after spaces, hyphens, dashes and slashes, and between
     /// Chinese, Japanese and Korean characters, but never before a full stop or a closing bracket, nor
-    /// inside a number. Thai, Lao, Khmer and Burmese break where Context::setWordBreaker says, else
-    /// between any two characters. A piece longer than the line is cut between two characters. Spaces
-    /// at a line's end take no room.
+    /// inside a number. Korean words can be kept whole (keepKoreanWords). Thai, Lao, Khmer and Burmese
+    /// break where Context::setWordBreaker says, else between any two characters. A piece longer than
+    /// the line is cut between two characters. Spaces at a line's end take no room.
     bool wrap = false;
     bool elide = false;
     /// Layout units added after each cluster but the last on a line (negative tightens). A cluster
@@ -102,6 +128,13 @@ struct TextOptions {
     /// nothing. Its glyphs sit where caretStopsFor puts them, so blanks at the end of a
     /// right-to-left piece keep their room, at its left, and count in its width.
     bool singleRun = false;
+    /// With `wrap`, Korean words stay whole: a line no longer breaks between two Korean letters, nor
+    /// between one and a Latin letter or a digit, only where a space or a sign allows it. Chinese and
+    /// Japanese break as before, and a word longer than the line is still cut between two characters.
+    /// The library's widgets, and Widget::measureText and drawText, turn it on while
+    /// Context::setKeepKoreanWords is on. A provider that hands its work to another one passes it on with
+    /// the rest of the options; one that breaks lines itself and does not know it ignores it.
+    bool keepKoreanWords = false;
 };
 
 /// A font request: a family, and the weight and slant to pick within it. `weight` is 100 to 900

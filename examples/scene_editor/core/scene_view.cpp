@@ -225,22 +225,10 @@ void SceneView::connectActivity(wb::Widget& w, const Node& node) {
         static_cast<wb::Slider&>(w).changed.connect(
             [report, name](float v) { report(std::format("Slider '{}' {:.2f}", name, v)); });
         break;
-    case NodeType::TextField: {
-        // Reported once per commit: Enter, or focus leaving after an edit.
-        auto& field = static_cast<wb::TextField&>(w);
-        auto edited = std::make_shared<bool>(false);
-        field.changed.connect([edited](const std::string&) { *edited = true; });
-        field.submitted.connect([report, name, edited](const std::string& t) {
-            *edited = false;
-            report(std::format("TextField '{}' {}", name, t));
-        });
-        field.blurred.connect([report, name, edited, &field] {
-            if (!*edited) return;
-            *edited = false;
-            report(std::format("TextField '{}' {}", name, field.text()));
-        });
+    case NodeType::TextField:
+        static_cast<wb::TextField&>(w).committed.connect(
+            [report, name](const std::string& t) { report(std::format("TextField '{}' {}", name, t)); });
         break;
-    }
     case NodeType::Panel:
     case NodeType::Label:
     case NodeType::ProgressBar:

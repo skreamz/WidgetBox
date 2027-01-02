@@ -737,3 +737,106 @@ TEST_CASE("moving inside an elided cell measures its text once, not on every Mov
     f.pointer(PointerAction::Move, {rr.x + 50, rr.y + rr.h * 0.5f});
     CHECK_FALSE(f.table.body().tooltipAt({rr.x + 50, rr.y + rr.h * 0.5f}));
 }
+
+// ---- Disabled rows ----
+
+TEST_CASE("a sort keeps a table's disabled rows with their data") {
+    wb::Context ctx;
+    ctx.setAppleModifiers(false);
+    wb::Window& win = ctx.createWindow({.size{400, 200}});
+    TableView& table = win.root().add<TableView>();
+    auto model = std::make_shared<wb::StringListModel>(std::vector<std::string>{"c", "a", "d", "b"});
+    table.setColumns({col("Name", 100)});
+    table.setModel(model);
+    table.setSelectionMode(wb::SelectionMode::Multi);
+    model->setEnabled(0, false);  // "c"
+    ctx.update(0);
+    const auto off = [&](std::size_t i) {
+        REQUIRE(table.body().itemAt(i));
+        return table.body().itemAt(i)->state().has(wb::WidgetState::Disabled);
+    };
+    CHECK(off(0));
+    table.setSort(0, wb::SortOrder::Ascending);  // a b c d
+    ctx.update(0);
+    CHECK_FALSE(off(0));
+    CHECK(off(2));
+    CHECK_FALSE(table.body().itemEnabled(2));
+    const auto press = [&](wb::Key k, wb::Modifiers m = {}) {
+        ctx.queueEvent(win.id(), wb::KeyEvent{k, true, false, m});
+        ctx.update(0);
+    };
+    table.body().focus();
+    press(wb::Key::A, {.ctrl = true});
+    CHECK(table.body().selection().count() == 3);
+    CHECK_FALSE(table.body().isSelected(0));
+    table.body().setCurrent(3);  // "b"
+    press(wb::Key::Down);
+    CHECK(table.body().current() == wb::ItemKey{2});  // "d"
+    // A row disabled while sorted.
+    model->setEnabled(1, false);
+    ctx.update(0);
+    CHECK(off(0));
+}
+
+TEST_CASE("an edit in a sorted table ends when its row is disabled, and a cell's widget is disabled") {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{400, 200}});
+    TableView& table = win.root().add<TableView>();
+    auto model = std::make_shared<wb::StringListModel>(std::vector<std::string>{"c", "a"});
+    table.setColumns({col("Name", 100), checkColumn()});
+    table.setModel(model);
+    table.body().setEditable(true);
+    table.setSort(0, wb::SortOrder::Ascending);
+    ctx.update(0);
+    REQUIRE(table.body().beginEdit(0, 0));
+    model->setEnabled(0, false);
+    ctx.update(0);
+    CHECK_FALSE(table.body().editing());
+    CHECK_FALSE(table.body().beginEdit(0, 0));
+    const ViewItem* row = table.body().itemAt(1);
+    REQUIRE(row);
+    REQUIRE_FALSE(row->children().empty());
+    CHECK_FALSE(row->children().front()->enabled());
+}
+
+TEST_CASE("a sorted table adds a range without its disabled row, and a removed current row goes to an enabled one") {
+    wb::Context ctx;
+    ctx.setAppleModifiers(false);
+    wb::Window& win = ctx.createWindow({.size{400, 300}});
+    TableView& table = win.root().add<TableView>();
+    // Shown: a(1) b(3) c(0) d(2) e(5) f(4)
+    auto model = std::make_shared<wb::StringListModel>(std::vector<std::string>{"c", "a", "d", "b", "f", "e"});
+    table.setColumns({col("Name", 100)});
+    table.setModel(model);
+    table.setSelectionMode(wb::SelectionMode::Multi);
+    table.setSort(0, wb::SortOrder::Ascending);
+    model->setEnabled(2, false);  // "d"
+    ctx.update(0);
+    const auto texts = [&] {
+        std::string s;
+        for (std::size_t i = 0; i < table.body().count(); ++i)
+            if (const wb::ItemKey k = *table.body().keyOfIndex(i); table.body().isSelected(k))
+                s += model->at(static_cast<std::size_t>(k));
+        return s;
+    };
+    const auto click = [&](std::size_t i, wb::Modifiers m) {
+        const wb::Rect r = table.body().itemRect(i);
+        wb::PointerEvent e{PointerAction::Down, PointerType::Mouse, {r.x + 20, r.y + r.h / 2}, 0, 0, 1, m};
+        ctx.queueEvent(win.id(), e);
+        e.action = PointerAction::Up;
+        ctx.queueEvent(win.id(), e);
+        ctx.update(0);
+    };
+    click(0, {});
+    click(2, {.ctrl = true});
+    click(5, {.shift = true, .ctrl = true});
+    CHECK(texts() == "acef");
+    // "c" goes: "d" took its place and is disabled.
+    table.body().setCurrent(0);
+    std::vector<std::optional<wb::ItemKey>> told;
+    table.body().onCurrentChanged([&](std::optional<wb::ItemKey> k) { told.push_back(k); });
+    model->remove(0);
+    REQUIRE(table.body().current());
+    CHECK(model->at(static_cast<std::size_t>(*table.body().current())) == "e");
+    CHECK(told.size() == 1);
+}

@@ -45,15 +45,18 @@ struct NumberText;  // the text as an entry or a value (src/core/number_text.hpp
 /// integer field) is how many decimals the text shows, trailing zeros trimmed (values of 1e15 and
 /// more show as m.mmmmme+N). setValue, setRange, setStep, setInteger and setDecimals emit nothing.
 ///
-/// Text: the formatted value, and a prefix (setPrefix, e.g. "X") drawn inside the field where the
-/// layout starts, in the part "prefix" (built-in: textMuted, 6 between it and the number), in room
-/// the text box leaves for it (TextField::reservedInsets). While mixed (setMixed(true): several
-/// objects with different values, for multi-object editing) the text is empty and the placeholder
-/// is an em dash (U+2014); setValue clears mixed. With a finite minimum and maximum (as set: an
-/// integer field's +-2^53 does not count), the part "fill" (built-in: the theme's primary at alpha
-/// 0x33) fills the value's fraction of the text box under the text, from the side where the layout
-/// starts (Blender's slider look); nothing while mixed. The number itself always reads left to
-/// right.
+/// Text: the formatted value, and around it a prefix (setPrefix, e.g. "X") and a suffix (setSuffix,
+/// e.g. "px"), drawn inside the field where the layout starts and where it ends, in the parts "prefix"
+/// and "suffix" (built-in: textMuted, 6 between each and the text box), in room the text box leaves
+/// for them (TextField::reservedInsets). They show while mixed and while typing too, and are no part
+/// of text(): they can't be selected, copied or typed over. A press on them acts as anywhere on the
+/// field, but a touch hold on them selects nothing. A field too narrow for them cuts them at its
+/// bounds. While mixed (setMixed(true): several objects with different values, for multi-object
+/// editing) the text is empty and the placeholder is an em dash (U+2014); setValue clears mixed.
+/// With a finite minimum and maximum (as set: an integer field's +-2^53 does not count), the part
+/// "fill" (built-in: the theme's primary at alpha 0x33) fills the value's fraction of the text box
+/// under the text, from the side where the layout starts (Blender's slider look); nothing while
+/// mixed. The number itself always reads left to right.
 ///
 /// Edit sessions: every gesture is reported as editBegun, any number of valueChanged, then
 /// editEnded(committed), so an inspector makes one undo entry of it. Every signal is emitted after
@@ -97,6 +100,7 @@ struct NumberText;  // the text as an entry or a value (src/core/number_text.hpp
 /// - Enter, Tab-away and blur commit: the text is evaluated (an expression: + - * /, parentheses,
 ///   one sign per operand); a result is rounded, snapped and clamped, and when it differs from
 ///   the value (or the field is mixed) it is one session: editBegun, valueChanged, editEnded(true).
+///   TextField::committed follows it, with the text then shown; nothing else a NumberField does emits it.
 ///   Text that does not evaluate (an empty entry included) reverts to the formatted value (the
 ///   empty mixed display while mixed) with no signal. Enter commits before `submitted` fires (with
 ///   the new text). Blur commits from afterLayout() in the same update (focus changes run no
@@ -110,7 +114,8 @@ struct NumberText;  // the text as an entry or a value (src/core/number_text.hpp
 ///   it. The wheel is not used (it scrolls the inspector).
 /// - setValue while an entry differs from the formatted value updates value() and keeps the
 ///   entry text; the commit compares against the new value. setText evaluates its text and, on
-///   success, applies it as setValue; otherwise it is ignored.
+///   success, applies it as setValue; otherwise it is ignored. That holds inside `changed` and `rejected` too: an
+///   entry whose own value a handler sets there has nothing left to commit.
 ///
 /// Input rules: typing is limited to the characters the expression reader takes (digits, '.',
 /// ',', the region's decimal separator, + - * /, parentheses, spaces, and e or E for an
@@ -128,7 +133,7 @@ struct NumberText;  // the text as an entry or a value (src/core/number_text.hpp
 /// the field as on a TextField, so selecting and copying work. setValue still applies.
 ///
 /// Cursor: ResizeH while not focused, IBeam while focused or read-only. measure() is
-/// kNumberContentWidth plus the reserved prefix and the padding wide, one line high.
+/// kNumberContentWidth plus the room for the prefix and the suffix and the padding wide, one line high.
 class NumberField : public TextField {
 public:
     static constexpr float kNumberContentWidth = 64;
@@ -162,6 +167,13 @@ public:
     ///@{
     NumberField& setPrefix(std::string p);
     const std::string& prefix() const { return prefix_; }
+    ///@}
+    /// A short text drawn inside the field at its end, such as a unit: the right, or the left in a
+    /// right-to-left layout (see Text in the class description). Screen readers hear it at the start of
+    /// the description, as the value is the text that is edited.
+    ///@{
+    NumberField& setSuffix(std::string s);
+    const std::string& suffix() const { return suffix_; }
     ///@}
     /// Whether the field stands for several different values, shown as an em dash (see Text in
     /// the class description).
@@ -206,6 +218,11 @@ public:
     /// Connects fn to TextField::changed.
     NumberField& onChange(std::function<void(const std::string&)> fn) {
         changed.connect(std::move(fn));
+        return *this;
+    }
+    /// Connects fn to TextField::committed: a typed entry changed the value (after editEnded).
+    NumberField& onCommit(std::function<void(const std::string&)> fn) {
+        committed.connect(std::move(fn));
         return *this;
     }
     /// Connects fn to TextField::submitted.
@@ -262,15 +279,13 @@ protected:
     void captureDropped(PointerType type, std::uint64_t pointerId) override;
     bool acceptsTouchHold(Vec2 point) const override { return hasFocus() && TextField::acceptsTouchHold(point); }
     /// AccessRole SpinButton, named by label(), else the placeholder; range {minimum, maximum,
-    /// value, step}, the value the shown text, mixed while mixed(). Increment and Decrement
+    /// value, step}, the value the shown text, mixed while mixed(). The description is suffix(), then
+    /// the usual one (the app's, else the invalid reason, else the tooltip). Increment and Decrement
     /// step as Up and Down do (one session each); SetText enters the text as a paste and commits
     /// it as Enter does (valueChanged when the value changes), but does not submit: `submitted`
     /// is not emitted (an app that acts on Enter does not act on a screen reader's SetText).
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
-    /// @cond WB_INTERNAL
-    void internalCommandEdited() override;
-    /// @endcond
 
 private:
     friend class DragLabel;
@@ -306,7 +321,16 @@ private:
     std::string internalTextForm() const override;
     std::string internalTextFormNow() const override;
     void internalSetTextForm(const std::string& form) override;
+    void internalCommitText() override { commitEntry(); }
+    void internalDescribeInvalid(std::string& out, const std::string& reason) const override;
+    void internalDescribeApp(std::string& out, const std::string& app) const override;
     /// @endcond
+    /// The suffix, then `theirs` (once when they are the same). `out` is not `theirs`.
+    void describeWith(std::string& out, const std::string& theirs) const;
+    /// The room the prefix or suffix takes with its part's padding (0 when empty).
+    float affixWidth(std::size_t part, const std::string& text) const;
+    /// Draws the prefix or suffix in that room, cut at bounds() where the field is too narrow.
+    void paintAffix(Painter& p, std::size_t part, const std::string& text) const;
     /// Takes the region's separator for shown_; an entry keeps the one it was typed with.
     void takePoint(bool entry);
     /// Opens a session that sets the value to v (already normalized): editBegun, valueChanged,
@@ -318,7 +342,7 @@ private:
     /// Ends a stranded key session: editEnded(commit), restoring the value before it first when
     /// not committed (valueChanged).
     void endKeySession(bool commit);
-    /// Evaluates the typed entry and applies it (Enter, blur).
+    /// Evaluates the typed entry and applies it (Enter, blur). User code, which may destroy the field.
     void commitEntry();
     /// Up/Down/PageUp/PageDown.
     void stepBy(double delta);
@@ -326,6 +350,8 @@ private:
     bool handlePress(const PointerEvent& p);
     /// A scrub that lost its capture: closes it without user code and owes editEnded(true).
     void deferEnd();
+    /// Sends the editEnded(true) that is owed, if one is. User code: false when it removed the field.
+    bool payOwedEnd();
     /// The range as set by setRange, for the drag speed and the fill (not the integer clamp).
     bool rangeFinite() const;
 
@@ -337,6 +363,7 @@ private:
     int decimals_ = 3;
     double dragSpeed_ = 0;
     std::string prefix_;
+    std::string suffix_;
     std::string placeholder_;
     bool mixed_ = false;
     /// What the field last put in its text: a different text is a typed entry.
@@ -354,7 +381,6 @@ private:
     bool inSession_ = false;   ///< runSession is emitting
     double keyStart_ = 0;      ///< the value before the key session
     bool endOwed_ = false;     ///< editEnded(true), from afterLayout()
-    bool commitOwed_ = false;  ///< a blur's commit, from afterLayout()
     std::optional<Press> press_;
 };
 

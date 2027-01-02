@@ -834,7 +834,12 @@ void TreeView::itemTextInto(std::size_t index, std::string& out) {
 
 bool TreeView::canEditItem(ItemKey key, std::size_t column) const {
     const std::shared_ptr<TreeModel> m = model_;
-    return m && column == 0 && key != kRootItem && m->canEdit(key, 0);
+    return m && column == 0 && key != kRootItem && m->enabled(key) && m->canEdit(key, 0);
+}
+
+bool TreeView::keyEnabled(ItemKey key) const {
+    const std::shared_ptr<TreeModel> m = model_;
+    return !m || key == kRootItem || m->enabled(key);
 }
 
 std::optional<std::string> TreeView::commitItemEdit(ItemKey key, std::size_t column, std::string text) {
@@ -879,9 +884,17 @@ bool TreeView::arrow(bool right) {
     if (right != fromRight()) {  // towards the end: into the item
         if (open) {
             // To the first child; an expanded item without children declines (the key bubbles).
+            // Past disabled ones to the first enabled item inside.
             if (i + 1 >= rows_.size() || rows_[i + 1].depth != d + 1) return false;
-            moveCurrent(i + 1, false, false);
-            return true;
+            const std::uint64_t gen = rowsGeneration();
+            for (std::size_t j = i + 1; j < rows_.size() && rows_[j].depth > d; ++j) {
+                const bool on = itemEnabled(j);  // user code
+                if (rowsGeneration() != gen) return true;
+                if (!on) continue;
+                moveCurrent(j, false, false);
+                return true;
+            }
+            return false;
         }
         if (rows_[i].kids == Kids::Unknown) {
             // An unbound current row (setCurrent off screen): read it now.
@@ -900,13 +913,20 @@ bool TreeView::arrow(bool right) {
         collapse(key);
         return true;
     }
-    if (d == 0) return false;  // a collapsed top-level row: the key bubbles
-    for (std::size_t j = i; j-- > 0;)
-        if (rows_[j].depth == d - 1) {
-            moveCurrent(j, false, false);
-            break;
-        }
-    return true;
+    // To the parent, or past disabled ones to what is around it. A collapsed top-level row has none:
+    // the key bubbles.
+    const std::uint64_t gen = rowsGeneration();
+    std::uint32_t inside = d;
+    for (std::size_t j = i; inside > 0 && j-- > 0;) {
+        if (rows_[j].depth != inside - 1) continue;
+        --inside;
+        const bool on = itemEnabled(j);  // user code
+        if (rowsGeneration() != gen) return true;
+        if (!on) continue;
+        moveCurrent(j, false, false);
+        return true;
+    }
+    return false;
 }
 
 bool TreeView::handleItemKey(const KeyEvent& k) {

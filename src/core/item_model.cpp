@@ -18,6 +18,7 @@ std::optional<Icon> ListModel::icon(std::size_t, std::size_t) const { return std
 bool ListModel::canEdit(std::size_t, std::size_t) const { return false; }
 std::optional<std::string> ListModel::editText(std::size_t, std::size_t) const { return std::nullopt; }
 std::optional<std::string> ListModel::commitEdit(std::size_t, std::size_t, std::string) { return kNotEditable; }
+bool ListModel::enabled(std::size_t) const { return true; }
 
 StringListModel::StringListModel(std::vector<std::string> rows) : rows_(std::move(rows)) {}
 
@@ -42,13 +43,23 @@ std::optional<std::string> StringListModel::commitEdit(std::size_t row, std::siz
 
 void StringListModel::setRows(std::vector<std::string> rows) {
     rows_ = std::move(rows);
+    disabled_.clear();
     ++*renumbered_;
     reset.emit();
 }
 
 void StringListModel::insert(std::size_t row, std::string text) {
     row = std::min(row, rows_.size());
-    rows_.insert(rows_.begin() + static_cast<std::ptrdiff_t>(row), std::move(text));
+    const auto at = static_cast<std::ptrdiff_t>(row);
+    rows_.insert(rows_.begin() + at, std::move(text));
+    if (!disabled_.empty()) {
+        try {
+            disabled_.insert(disabled_.begin() + at, false);
+        } catch (...) {
+            rows_.erase(rows_.begin() + at);
+            throw;
+        }
+    }
     ++*renumbered_;
     rowsInserted.emit(row, 1);
 }
@@ -58,6 +69,10 @@ void StringListModel::remove(std::size_t row, std::size_t count) {
     count = std::min(count, rows_.size() - row);
     const auto b = rows_.begin() + static_cast<std::ptrdiff_t>(row);
     rows_.erase(b, b + static_cast<std::ptrdiff_t>(count));
+    if (!disabled_.empty()) {
+        const auto d = disabled_.begin() + static_cast<std::ptrdiff_t>(row);
+        disabled_.erase(d, d + static_cast<std::ptrdiff_t>(count));
+    }
     ++*renumbered_;
     rowsRemoved.emit(row, count);
 }
@@ -67,9 +82,13 @@ void StringListModel::move(std::size_t first, std::size_t count, std::size_t to)
     count = std::min(count, rows_.size() - first);
     to = std::min(to, rows_.size() - count);
     if (to == first) return;
-    const auto at = [this](std::size_t i) { return rows_.begin() + static_cast<std::ptrdiff_t>(i); };
-    if (to > first) std::rotate(at(first), at(first + count), at(to + count));
-    else std::rotate(at(to), at(first), at(first + count));
+    const auto rotate = [&](auto& v) {
+        const auto at = [&v](std::size_t i) { return v.begin() + static_cast<std::ptrdiff_t>(i); };
+        if (to > first) std::rotate(at(first), at(first + count), at(to + count));
+        else std::rotate(at(to), at(first), at(first + count));
+    };
+    rotate(rows_);
+    if (!disabled_.empty()) rotate(disabled_);
     ++*renumbered_;
     rowsMoved.emit(first, count, to);
 }
@@ -127,6 +146,16 @@ void StringListModel::set(std::size_t row, std::string text) {
     rowsChanged.emit(row, 1);
 }
 
+bool StringListModel::enabled(std::size_t row) const { return row >= disabled_.size() || !disabled_[row]; }
+
+void StringListModel::setEnabled(std::size_t row, bool on) {
+    if (row >= rows_.size()) throw std::out_of_range("StringListModel::setEnabled: no such row");
+    if (StringListModel::enabled(row) == on) return;
+    if (disabled_.empty()) disabled_.resize(rows_.size());
+    disabled_[row] = !on;
+    rowsChanged.emit(row, 1);
+}
+
 const std::string& StringListModel::at(std::size_t row) const {
     if (row >= rows_.size()) throw std::out_of_range("StringListModel::at: no such row");
     return rows_[row];
@@ -138,6 +167,7 @@ std::optional<Icon> TreeModel::icon(ItemKey, std::size_t) const { return std::nu
 bool TreeModel::canEdit(ItemKey, std::size_t) const { return false; }
 std::optional<std::string> TreeModel::editText(ItemKey, std::size_t) const { return std::nullopt; }
 std::optional<std::string> TreeModel::commitEdit(ItemKey, std::size_t, std::string) { return kNotEditable; }
+bool TreeModel::enabled(ItemKey) const { return true; }
 
 void TreeStore::attach(ItemKey item, ItemKey parent, std::size_t index) {
     Node& p = nodes_.at(parent);
@@ -288,6 +318,17 @@ void TreeStore::setIcon(ItemKey item, std::optional<Icon> icon) {
     if (!contains(item)) return;
     nodes_.at(item).icon = icon;
     itemChanged.emit(item);
+}
+
+void TreeStore::setEnabled(ItemKey item, bool on) {
+    if (!contains(item) || TreeStore::enabled(item) == on) return;
+    nodes_.at(item).enabled = on;
+    itemChanged.emit(item);
+}
+
+bool TreeStore::enabled(ItemKey item) const {
+    const auto it = nodes_.find(item);
+    return it == nodes_.end() || it->second.enabled;
 }
 
 std::optional<bool> TreeStore::hasItem(ItemKey key) const { return key == kRootItem || contains(key); }

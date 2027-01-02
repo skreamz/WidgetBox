@@ -107,15 +107,22 @@ std::string BindingCapture::bound(const ButtonPrompt& prompt, const std::string&
 void BindingCapture::describeAccessibility(AccessInfo& out, const ButtonPrompt& prompt) const {
     std::string name;
     if (!AccessTreeBuilder::givenNameInto(button_, name)) out.name = bound(prompt);
-    describeWith(out.description, std::string(out.description), prompt);
+    // What Widget put there is the tooltip, which needs no copy, unless Button took it out again.
+    static const std::string none;
+    describeWith(out.description, out.description.empty() ? none : button_.tooltip(), prompt);
 }
 
 void BindingCapture::describeWith(std::string& out, const std::string& theirs, const ButtonPrompt& prompt) const {
-    std::string first;
-    if (running_) first = text();
-    else if (std::string name; AccessTreeBuilder::givenNameInto(button_, name)) first = bound(prompt, name);
-    if (first != theirs) joinSpoken(first, theirs);
-    out = std::move(first);
+    // In out's own storage, which the next description uses again.
+    if (running_) {
+        out = text();
+    } else if (std::string name; AccessTreeBuilder::givenNameInto(button_, name)) {
+        const std::string binding = bound(prompt, name);
+        out = binding;
+    } else {
+        out.clear();
+    }
+    if (out != theirs) joinSpoken(out, theirs);
 }
 
 }  // namespace wb::detail

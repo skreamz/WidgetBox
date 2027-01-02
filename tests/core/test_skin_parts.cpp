@@ -648,8 +648,8 @@ const std::vector<Entry>& catalogue() {
 }
 
 // The text parts: they draw only text, so they take no image.
-constexpr std::array<std::string_view, 7> kTextParts{
-    "placeholder", "prefix", "shortcut", "title", "line-number", "line-number-current", "empty"};
+constexpr std::array<std::string_view, 8> kTextParts{
+    "placeholder", "prefix", "suffix", "shortcut", "title", "line-number", "line-number-current", "empty"};
 
 std::string nameOf(const Entry& e) {
     std::string n(e.type);
@@ -787,7 +787,7 @@ TEST_CASE("appending track keeps every existing part index") {
     CHECK(parts(dropdown(s)) == List{"arrow", "placeholder"});
     CHECK(parts(combo(s)) == List{"selection", "placeholder", "arrow"});
     CHECK(parts(textField(s)) == List{"selection", "placeholder"});
-    CHECK(parts(numberField(s)) == List{"selection", "placeholder", "prefix", "fill"});
+    CHECK(parts(numberField(s)) == List{"selection", "placeholder", "prefix", "fill", "suffix"});
     CHECK(parts(valueFill(s)) == List{"fill", "lag", "gain"});
     CHECK(parts(tabs(s)) == List{"tab", "close", "indicator", "overflow", "insert"});
     CHECK(parts(splitter(s)) == List{"handle"});

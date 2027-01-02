@@ -9,9 +9,11 @@
 #include <variant>
 #include <vector>
 
+#include "recording_access_bridge.hpp"
 #include "test_support.hpp"
 #include "widgetbox/color_picker.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/number_field.hpp"
 #include "widgetbox/popup.hpp"
@@ -857,6 +859,87 @@ TEST_CASE("hiding a picker mid-drag keeps the colour and ends the session from a
     CHECK(f.rec.begun == 1);
 }
 
+TEST_CASE("a second press on a colour area without a release between is a session of its own") {
+    PickerFixture f;
+    f.picker.setColor({1, 0, 0, 1});
+    f.ctx.update(0);
+    Log log;
+    log.attach(f.picker);
+    const wb::Rect a = f.picker.areaRect();
+    f.ptr(PointerAction::Down, {a.x + 10, a.y + a.h - 10});
+    CHECK(log.s == "BC");
+    f.ptr(PointerAction::Down, {a.x + 60, a.y + 20});  // the release never came
+    CHECK(log.s == "BCEBC");
+    f.ctx.update(0);
+    f.ptr(PointerAction::Move, {a.x + 80, a.y + 30});
+    CHECK(log.s == "BCEBCC");  // the first session's end did not end this one
+    f.ptr(PointerAction::Up, {a.x + 80, a.y + 30});
+    CHECK(log.s == "BCEBCCE");
+}
+
+TEST_CASE("a press on another colour control without a release between is a session of its own") {
+    PickerFixture f;
+    f.picker.setColor({1, 0, 0, 1});
+    f.ctx.update(0);
+    Log log;
+    log.attach(f.picker);
+    const wb::Rect a = f.picker.areaRect(), h = f.picker.hueRect(), al = f.picker.alphaRect();
+    const auto in = [](wb::Rect r, float t) { return wb::Vec2{r.x + r.w * t, r.center().y}; };
+    const auto sequence = [&](wb::Rect from, wb::Rect to) {
+        f.ptr(PointerAction::Down, in(from, 0.4f));
+        CHECK(log.s == "BC");
+        f.ptr(PointerAction::Down, in(to, 0.25f));  // the first release never came
+        CHECK(log.s == "BCEBC");
+        f.ctx.update(0);
+        f.ptr(PointerAction::Move, in(to, 0.75f));
+        CHECK(log.s == "BCEBCC");
+    };
+    SUBCASE("area to hue strip") {
+        sequence(a, h);
+        CHECK(wb::toHsv(f.picker.color()).h == doctest::Approx(270).epsilon(0.02));
+        f.ptr(PointerAction::Up, in(h, 0.75f));
+    }
+    SUBCASE("hue strip to area") {
+        sequence(h, a);
+        CHECK(wb::toHsv(f.picker.color()).s == doctest::Approx(0.75).epsilon(0.02));
+        f.ptr(PointerAction::Up, in(a, 0.75f));
+    }
+    SUBCASE("hue strip to alpha strip") {
+        sequence(h, al);
+        CHECK(f.picker.color().a == doctest::Approx(0.75).epsilon(0.02));
+        f.ptr(PointerAction::Up, in(al, 0.75f));
+    }
+    CHECK(log.s == "BCEBCCE");
+    f.ctx.update(0);
+    CHECK(log.s == "BCEBCCE");
+}
+
+TEST_CASE("in a ColorButton's popup a press after a lost release drags the other control") {
+    ButtonFixture f;
+    f.openByClick();
+    ColorPicker& p = *f.cb.picker();
+    Log log;
+    log.attach(p);
+    const wb::Rect a = p.areaRect(), h = p.hueRect();
+    f.ptr(PointerAction::Down, a.center());
+    f.ptr(PointerAction::Down, {h.x + h.w * 0.25f, h.center().y});
+    f.ctx.update(0);
+    f.ptr(PointerAction::Move, {h.x + h.w * 0.75f, h.center().y});
+    CHECK(log.s == "BCEBCC");
+    CHECK(f.cb.isOpen());
+    CHECK(wb::toHsv(f.cb.color()).h == doctest::Approx(270).epsilon(0.02));
+    f.ptr(PointerAction::Up, {h.x + h.w * 0.75f, h.center().y});
+    CHECK(log.s == "BCEBCCE");
+    // The button's own session goes on until the popup closes.
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.colors.size() == 3);
+    CHECK(f.rec.ended.empty());
+    f.cb.close(true);
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK(f.rec.ended == std::vector<bool>{true});
+}
+
 TEST_CASE("Escape then an immediate re-open does not apply the cancelled entry") {
     for (bool hex : {false, true}) {
         CAPTURE(hex);
@@ -1066,4 +1149,76 @@ TEST_CASE("ColorButton editing is true from the first change until the session e
     CHECK_FALSE(f.cb.isOpen());
     CHECK_FALSE(f.cb.editing());
     CHECK(f.rec.ended == std::vector<bool>{false, true});
+}
+
+TEST_CASE("a screen reader's SetText on the picker's hex field sets the colour, as one session") {
+    for (const bool focused : {false, true}) {
+        CAPTURE(focused);
+        PickerFixture f;
+        wb::TextField* hex = hexField(f.picker);
+        REQUIRE(hex);
+        if (focused) hex->focus();
+        REQUIRE(wb::test::readerSetsText(f.ctx, *hex, "#00ff00"));
+        CHECK(f.picker.color() == ColorF{0, 1, 0, 1});
+        CHECK(hex->text() == "#00FF00FF");
+        hex->focus();
+        f.key(Key::Enter);
+        f.key(Key::Escape);
+        f.win.clearFocus();
+        f.ctx.update(0);
+        CHECK(f.rec.begun == 1);
+        CHECK(f.rec.ended == std::vector<bool>{true});
+        // Text that is no colour goes back, as at Enter.
+        REQUIRE(wb::test::readerSetsText(f.ctx, *hex, "zzz"));
+        CHECK(hex->text() == "#00FF00FF");
+        CHECK(f.rec.begun == 1);
+    }
+}
+
+TEST_CASE("text dragged out of the picker's hex field without the focus sets the colour") {
+    PickerFixture f;
+    f.picker.setColor({1, 0, 0, 1});
+    auto& target = f.win.overlay().add<wb::Panel>();
+    target.layout().preferred = wb::Size{30, 30};
+    target.layout().margin = {380, 600, 0, 0};
+    f.ctx.update(0);
+    wb::TextField* hex = hexField(f.picker);
+    REQUIRE(hex);
+    target.setDropHandler({.over = [](const wb::DragEvent&) { return wb::DropAction::Move; },
+                           .drop =
+                               [&f](const wb::DragEvent&, wb::DropAction) {
+                                   f.win.clearFocus();
+                                   return true;
+                               }});
+    hex->focus();
+    f.ctx.update(0);
+    hex->setSelection(1, 3);  // of "#FF0000FF": "#0000FF" stays
+    f.ctx.update(0);
+    const wb::Vec2 from{hex->bounds().x + 8 + 8.4f * 1.5f, hex->bounds().center().y};
+    const wb::Vec2 to = target.bounds().center();
+    f.ptr(PointerAction::Down, from);
+    f.ptr(PointerAction::Move, {from.x + 20, from.y + 20});
+    f.ptr(PointerAction::Move, to);
+    f.ptr(PointerAction::Up, to);
+    f.ctx.update(0);
+    CHECK(f.picker.color() == ColorF{0, 0, 1, 1});
+    CHECK(hex->text() == "#0000FFFF");
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.ended == std::vector<bool>{true});
+}
+
+TEST_CASE("the picker may be removed by a handler of an Enter that a host sends to its hex field") {
+    PickerFixture f;
+    wb::TextField* hex = hexField(f.picker);
+    REQUIRE(hex);
+    bool gone = false;
+    f.picker.destroyed.connect([&gone] { gone = true; });
+    SUBCASE("by colorChanged") { f.picker.onColorChanged([&f](const ColorF&) { f.picker.remove(); }); }
+    SUBCASE("by editEnded") { f.picker.onEditEnded([&f](bool) { f.picker.remove(); }); }
+    hex->focus();
+    hex->selectAll();
+    f.ctx.queueEvent(f.win.id(), wb::TextInputEvent{"#00ff00"});
+    f.ctx.update(0);
+    hex->handleEvent(wb::KeyEvent{Key::Enter, true, false, {}});
+    CHECK(gone);
 }

@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <utility>
@@ -747,5 +748,23 @@ TEST_CASE("a toast ahead of an announced update has its whole time") {
     f.ctx.update(0.45);
     CHECK(closed == 0);
     f.ctx.update(0.1);
+    CHECK(closed == 1);
+}
+
+TEST_CASE("another finger's lost release leaves a press on the close part alone") {
+    Fixture f;
+    wb::Toast& t = wb::notify(f.win, "Saved");
+    f.ctx.update(0);
+    int closed = 0;
+    t.onClosed([&] { ++closed; });
+    const auto touch = [&](PointerAction a, wb::Vec2 p, std::uint64_t id) {
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{a, PointerType::Touch, p, 0, id});
+        f.ctx.update(0);
+    };
+    const wb::Vec2 close = closeAt(t);
+    touch(PointerAction::Down, {t.bounds().x + 40, t.bounds().center().y}, 2);
+    touch(PointerAction::Down, close, 1);
+    touch(PointerAction::Down, {5, 400}, 2);  // finger 2's release never came
+    touch(PointerAction::Up, close, 1);
     CHECK(closed == 1);
 }

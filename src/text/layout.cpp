@@ -124,7 +124,7 @@ TextLayoutPx layoutText(std::span<Face* const> chain, std::string_view utf8, flo
         }
         const auto lines = wb::detail::breakLines(spacing < 0 ? breakCs : p.cs, utf8.substr(para.begin, para.end - para.begin),
                                                    static_cast<std::uint32_t>(para.begin), extras.words, breakWidth,
-                                                   wrap, tabStep);
+                                                   wrap, tabStep, extras.keepKoreanWords);
         // Without right-to-left text a line shows its glyphs in the paragraph's order: bucket them by
         // line in one pass.
         std::vector<std::size_t> lineOfCluster(p.cs.size(), 0);

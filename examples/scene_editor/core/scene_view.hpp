@@ -42,8 +42,8 @@ namespace scene_editor {
 /// theme.
 ///
 /// Play mode: the scene widgets take input and focus as they would in a game, and `activity`
-/// reports what the user did to them (a TextField once per commit: Enter, or focus leaving after
-/// an edit). The document is not edited in play mode. Switching mode rebuilds the scene from the
+/// reports what the user did to them (a TextField once per finished edit, when it emits
+/// `committed`). The document is not edited in play mode. Switching mode rebuilds the scene from the
 /// document; entering edit mode moves focus held inside the scene to the view.
 ///
 /// The document must outlive the view.

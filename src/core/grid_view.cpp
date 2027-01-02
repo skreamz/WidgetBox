@@ -49,6 +49,8 @@ GridView& GridView::setModel(std::shared_ptr<ListModel> model) {
     if (marquee_) {
         marquee_->base.clear();
         marquee_->before.clear();
+        marquee_->asked.clear();
+        marquee_->off.clear();
     }
     if (model_) {
         watchModel(*model_);
@@ -71,6 +73,10 @@ GridView& GridView::setModel(std::shared_ptr<ListModel> model) {
 std::optional<std::size_t> GridView::modelRowCount() const { return model_ ? model_->rowCount() : 0; }
 
 void GridView::applyRowChange(const RowChange& c, bool more) {
+    if (marquee_) {
+        marquee_->asked.clear();
+        marquee_->off.clear();
+    }
     // A marquee's base selection follows the keys as the selection does.
     if (marquee_) {
         for (ItemSelection* s : {&marquee_->base, &marquee_->before}) {
@@ -177,6 +183,8 @@ void GridView::itemTextInto(std::size_t index, std::string& out) {
     if (m && index < m->rowCount()) m->textInto(index, 0, out);
     else out.clear();
 }
+
+bool GridView::keyEnabled(ItemKey key) const { return detail::rowEnabled(model_, key); }
 
 bool GridView::canEditItem(ItemKey key, std::size_t column) const {
     return column == 0 && detail::canEditCell(model_, key, 0);
@@ -381,17 +389,21 @@ bool GridView::handleItemKey(const KeyEvent& k) {
         return std::min(last, r * cols + col);
     };
     std::optional<std::size_t> to;
+    bool forward = false, rows = false;
     // Left and Right go the way they point: in a right-to-left layout the next cell is at the left.
     switch (detail::sided(k.key, fromRight())) {
     case Key::Left: to = cur && c > 0 ? c - 1 : c; break;
-    case Key::Right: to = cur ? std::min(c + 1, last) : 0; break;
-    case Key::Up: to = cur ? byRows(false, 1) : 0; break;
-    case Key::Down: to = cur ? byRows(true, 1) : 0; break;
-    case Key::PageUp: to = cur ? byRows(false, page) : 0; break;
-    case Key::PageDown: to = cur ? byRows(true, page) : 0; break;
+    case Key::Right: to = cur ? std::min(c + 1, last) : 0; forward = true; break;
+    case Key::Up: to = cur ? byRows(false, 1) : 0; rows = true; break;
+    case Key::Down: to = cur ? byRows(true, 1) : 0; forward = rows = true; break;
+    case Key::PageUp: to = cur ? byRows(false, page) : 0; rows = true; break;
+    case Key::PageDown: to = cur ? byRows(true, page) : 0; forward = rows = true; break;
     default: return false;
     }
-    moveCurrent(*to, m.shift, m.primary, k.key == Key::PageUp || k.key == Key::PageDown);
+    // On in the column, unless the partial last row has no cell there and another stands in for it.
+    const bool column = rows && cur && *to % cols == col;
+    to = nearestEnabled(*to, forward, column ? cols : 1);  // user code
+    if (to) moveCurrent(*to, m.shift, m.primary, k.key == Key::PageUp || k.key == Key::PageDown);
     return true;
 }
 
@@ -445,7 +457,7 @@ bool GridView::handleMarquee(const PointerEvent& p) {
         }
         if (!capturePointer(p)) return false;
         marquee_ = Marquee{p.type, p.pointerId, toContent(p.pos), p.pos,
-                           p.mods.primary ? selection() : ItemSelection{}, selection(), fromRight()};
+                           p.mods.primary ? selection() : ItemSelection{}, selection(), fromRight(), {}, {}};
         invalidatePaint();
         applyMarquee();
         return true;
@@ -483,6 +495,32 @@ std::optional<Rect> GridView::marquee() const {
     return spanning(toWindow(marquee_->start), marquee_->pos);
 }
 
+bool GridView::addEnabledCells(ItemSelection& out, std::size_t a, std::size_t b) {
+    // f(x, y) for every run of cells in [a, b] that s does not hold.
+    const auto outside = [&](const ItemSelection& s, auto&& f) {
+        const auto r = s.ranges();
+        ItemKey from = a;
+        for (auto it = std::lower_bound(r.begin(), r.end(), from,
+                                        [](const ItemSelection::Range& x, ItemKey k) { return x.last < k; });
+             it != r.end() && it->first <= b; ++it) {
+            if (it->first > from) f(from, it->first - 1);
+            from = it->last + 1;
+        }
+        if (from <= b) f(from, ItemKey{b});
+    };
+    const std::uint64_t gen = rowsGeneration();
+    ItemSelection off;
+    outside(marquee_->asked, [&](ItemKey x, ItemKey y) {
+        for (ItemKey k = x; k <= y && rowsGeneration() == gen; ++k)
+            if (!itemEnabled(static_cast<std::size_t>(k))) off.add(k, k);  // user code
+    });
+    if (!marquee_ || rowsGeneration() != gen) return false;
+    for (const ItemSelection::Range& r : off.ranges()) marquee_->off.add(r.first, r.last);
+    marquee_->asked.add(a, b);
+    outside(marquee_->off, [&](ItemKey x, ItemKey y) { out.add(x, y); });
+    return true;
+}
+
 void GridView::applyMarquee() {
     if (!marquee_) return;
     ItemSelection next = marquee_->base;
@@ -504,12 +542,13 @@ void GridView::applyMarquee() {
             const auto ca = static_cast<std::size_t>(c0), cb = static_cast<std::size_t>(c1);
             const auto ra = static_cast<std::size_t>(r0), rb = static_cast<std::size_t>(r1);
             if (ca == 0 && cb == cols - 1) {
-                next.add(ra * cols, std::min(n - 1, rb * cols + cb));  // whole rows: one range
+                // Whole rows: one range.
+                if (!addEnabledCells(next, ra * cols, std::min(n - 1, rb * cols + cb))) return;
             } else {
                 for (std::size_t row = ra; row <= rb; ++row) {
                     const std::size_t a = row * cols + ca;
                     if (a >= n) break;
-                    next.add(a, std::min(n - 1, row * cols + cb));
+                    if (!addEnabledCells(next, a, std::min(n - 1, row * cols + cb))) return;
                 }
             }
         }

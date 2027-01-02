@@ -591,3 +591,126 @@ TEST_CASE("a press on empty space in Single mode draws no marquee") {
     f.ptr(PointerAction::Up, {150, 200});
     CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{5});
 }
+
+// ---- Disabled cells ----
+
+namespace {
+
+struct OffCells : CellModel {
+    std::vector<std::size_t> off;
+    mutable std::size_t asked = 0;
+    OffCells(std::size_t n, std::vector<std::size_t> disabled) : CellModel(n), off(std::move(disabled)) {}
+    bool enabled(std::size_t row) const override {
+        ++asked;
+        return std::find(off.begin(), off.end(), row) == off.end();
+    }
+};
+
+}  // namespace
+
+TEST_CASE("arrows in a grid pass over disabled cells, up and down in their column") {
+    // 0 1 2 / 3 4 5 / 6 7 8 / 9 10 11
+    Fixture f(0);
+    auto cells = std::make_shared<OffCells>(12, std::vector<std::size_t>{4, 5, 11});
+    f.grid.setModel(cells);
+    f.ctx.update(0);
+    f.grid.focus();
+    const auto cur = [&] { return f.grid.currentIndex().value_or(99); };
+    f.grid.setCurrent(1);
+    f.key(wb::Key::Down);
+    CHECK(cur() == 7);
+    f.key(wb::Key::Up);
+    CHECK(cur() == 1);
+    f.grid.setCurrent(3);
+    f.key(wb::Key::Right);
+    CHECK(cur() == 6);
+    f.key(wb::Key::Left);
+    CHECK(cur() == 3);
+    f.grid.setCurrent(8);
+    f.key(wb::Key::Down);  // nothing below in the column, nor after it: stays
+    CHECK(cur() == 8);
+    f.key(wb::Key::End);
+    CHECK(cur() == 10);
+    f.key(wb::Key::Home);
+    CHECK(cur() == 0);
+}
+
+TEST_CASE("arrows in a right-to-left grid pass over disabled cells") {
+    Fixture f(0);
+    f.win.root().setLayoutDirection(wb::LayoutDirection::RightToLeft);
+    f.grid.setModel(std::make_shared<OffCells>(6, std::vector<std::size_t>{1}));
+    f.ctx.update(0);
+    f.grid.focus();
+    f.grid.setCurrent(0);
+    f.key(wb::Key::Left);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{2});
+    f.key(wb::Key::Right);
+    CHECK(f.grid.currentIndex() == std::optional<std::size_t>{0});
+}
+
+TEST_CASE("a marquee and a press leave disabled cells out") {
+    Fixture f(0);
+    auto cells = std::make_shared<OffCells>(9, std::vector<std::size_t>{1, 3});
+    f.grid.setSelectionMode(wb::SelectionMode::Multi);
+    f.grid.setModel(cells);
+    f.ctx.update(0);
+    REQUIRE(f.grid.itemAt(1));
+    CHECK(f.grid.itemAt(1)->state().has(wb::WidgetState::Disabled));
+    const wb::Rect b = f.grid.bounds();
+    f.ptr(PointerAction::Down, {b.x + 390, b.y + 2});  // right of the cells
+    f.ptr(PointerAction::Move, {b.x + 10, b.y + 150});
+    REQUIRE(f.grid.marquee());
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{0, 2, 4, 5});
+    const std::size_t asked = cells->asked;
+    f.ptr(PointerAction::Move, {b.x + 12, b.y + 152});
+    CHECK(cells->asked == asked);  // once per cell
+    f.ptr(PointerAction::Up, {b.x + 12, b.y + 152});
+    // A press on a disabled cell starts none and clears nothing.
+    const wb::Rect r = f.grid.itemRect(1);
+    f.ptr(PointerAction::Down, {r.x + 20, r.y + 20});
+    f.ptr(PointerAction::Move, {r.x + 20, r.y + 160});
+    CHECK_FALSE(f.grid.marquee());
+    f.ptr(PointerAction::Up, {r.x + 20, r.y + 160});
+    CHECK(keysOf(f.grid.selection()) == std::vector<wb::ItemKey>{0, 2, 4, 5});
+}
+
+TEST_CASE("row keys in a grid whose last row is partial and ends in a disabled cell") {
+    // 0 1 2 / 3 4 5 / 6 7 8 / 9 10 (right to left each row the other way round)
+    for (const bool mirrored : {false, true}) {
+        CAPTURE(mirrored);
+        Fixture f(0);
+        if (mirrored) f.win.root().setLayoutDirection(wb::LayoutDirection::RightToLeft);
+        auto cells = std::make_shared<OffCells>(11, std::vector<std::size_t>{10});
+        f.grid.setModel(cells);
+        f.ctx.update(0);
+        REQUIRE(f.grid.columns() == 3);
+        f.grid.focus();
+        const auto cur = [&] { return f.grid.currentIndex().value_or(99); };
+        for (const wb::Key down : {wb::Key::Down, wb::Key::PageDown}) {
+            f.grid.setCurrent(8);
+            f.key(down);
+            CHECK(cur() == 9);
+            f.key(down);  // the last row: stays
+            CHECK(cur() == 9);
+        }
+        f.key(wb::Key::Up);
+        CHECK(cur() == 6);
+        f.grid.setCurrent(9);
+        f.key(wb::Key::PageUp);
+        CHECK(cur() % 3 == 0);
+        CHECK(cur() < 9);
+        // From the cell above the disabled one: its column has no other, so it stays.
+        f.grid.setCurrent(7);
+        f.key(wb::Key::Down);
+        CHECK(cur() == 7);
+        // No enabled cell in the last row.
+        cells->off = {9, 10};
+        cells->rowsChanged.emit(9, 2);
+        f.ctx.update(0);
+        for (const wb::Key down : {wb::Key::Down, wb::Key::PageDown}) {
+            f.grid.setCurrent(8);
+            f.key(down);
+            CHECK(cur() == 8);
+        }
+    }
+}

@@ -63,6 +63,8 @@ void ListView::itemTextInto(std::size_t index, std::string& out) {
     else out.clear();
 }
 
+bool ListView::keyEnabled(ItemKey key) const { return detail::rowEnabled(model_, key); }
+
 bool ListView::canEditItem(ItemKey key, std::size_t column) const {
     return column == 0 && detail::canEditCell(model_, key, 0);
 }

@@ -39,7 +39,8 @@ namespace wb::code {
 /// stays blank is removed once no caret is on it (with the event's edit). The indent unit is the
 /// TextEdit's (`'\t'`, or indentWidth() spaces after setIndentUsingSpaces); an indent holding the
 /// other kind of blank is rebuilt in the unit's style when a unit is added, so they never mix;
-/// removing one unit removes a trailing tab, or up to indentWidth() trailing spaces.
+/// removing one unit removes a trailing tab, or up to indentWidth() trailing spaces. While
+/// TextEdit::enterSubmits(), plain Enter is the TextEdit's (it submits), and Shift+Enter does this.
 ///
 /// Electric dedent, once per line, never inside a string or comment (by the Highlighter's state,
 /// or the lexer from state 0 without one), and only for a line deeper than where it belongs: at

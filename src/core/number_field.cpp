@@ -5,10 +5,12 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 
+#include "access_tree_builder.hpp"
 #include "hold_hook.hpp"
 #include "mirror.hpp"
 #include "number_detail.hpp"
@@ -26,9 +28,10 @@ namespace wb {
 
 namespace {
 
-constexpr std::array<std::string_view, 4> kParts{"selection", "placeholder", "prefix", "fill"};
+constexpr std::array<std::string_view, 5> kParts{"selection", "placeholder", "prefix", "fill", "suffix"};
 constexpr std::size_t kPrefixPart = 2;
 constexpr std::size_t kFillPart = 3;
+constexpr std::size_t kSuffixPart = 4;
 constexpr double kIntegerLimit = 9007199254740992.0;  // 2^53
 constexpr std::string_view kMixedPlaceholder = "\u2014";
 
@@ -39,6 +42,13 @@ double multiplier(Modifiers m) { return m.shift ? 10.0 : (m.alt ? 0.1 : 1.0); }
 bool startsScrub(Vec2 start, Vec2 now, bool touch) {
     const float dx = std::abs(now.x - start.x), dy = std::abs(now.y - start.y);
     return dx > kDragThreshold && (!touch || dx > dy);
+}
+
+// Whether w and every widget around it are visible.
+bool visibleInTree(const Widget& w) {
+    for (const Widget* p = &w; p; p = p->parent())
+        if (!p->visible()) return false;
+    return true;
 }
 
 // The characters detail::evaluateExpression can read in any region: digits, a decimal point or
@@ -248,6 +258,15 @@ NumberField& NumberField::setPrefix(std::string p) {
     return *this;
 }
 
+NumberField& NumberField::setSuffix(std::string s) {
+    if (s == suffix_) return *this;
+    suffix_ = std::move(s);
+    invalidateLayout();
+    invalidatePaint();
+    notifyAccessibilityChanged();  // the description starts with it
+    return *this;
+}
+
 NumberField& NumberField::setMixed(bool on) {
     if (on == mixed_) return *this;
     mixed_ = on;
@@ -274,6 +293,9 @@ NumberField& NumberField::setPlaceholder(std::string text) {
 bool NumberField::keySessionStranded() const { return keySession_ && !inSession_; }
 
 void NumberField::runSession(double v, bool step) {
+    // First, so that it goes last: a handler's removal waits for the whole session and for `leave`.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
     if (keySessionStranded()) endKeySession(true);
     keyStart_ = value_;
     keySession_ = true;
@@ -291,12 +313,7 @@ void NumberField::runSession(double v, bool step) {
         applyPlaceholder();
     }
     showValue();
-    // A scope for the feedback: a handler's removal waits for valueChanged and editEnded.
-    std::optional<Context::DispatchGuard> guard;
-    if (Context* c = context(); c && step) {
-        guard.emplace(*c);
-        c->emitFeedback(UiFeedback::Step, this);
-    }
+    if (Context* c = context(); c && step) c->emitFeedback(UiFeedback::Step, this);
     valueChanged.emit(value_);
     keySession_ = false;
     editEnded.emit(true);
@@ -304,6 +321,8 @@ void NumberField::runSession(double v, bool step) {
 
 void NumberField::endKeySession(bool commit) {
     if (!keySessionStranded()) return;
+    std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for editEnded
+    if (Context* c = context()) guard.emplace(*c);
     if (!commit && value_ != keyStart_) {
         value_ = keyStart_;
         showValue();
@@ -330,7 +349,9 @@ void NumberField::commitEntry() {
         showValue();
         return;
     }
+    const std::weak_ptr<int> token = alive_;
     runSession(v);
+    if (!token.expired() && !removalPendingFor(*this)) emitCommitted();
 }
 
 void NumberField::stepBy(double delta) {
@@ -344,11 +365,14 @@ void NumberField::stepBy(double delta) {
 
 void NumberField::beginScrub() {
     if (scrubbing_ || readOnly()) return;
-    if (endOwed_) {  // a dropped scrub's end that afterLayout() has not sent yet
-        endOwed_ = false;
-        editEnded.emit(true);
+    if (endOwed_ || keySessionStranded()) {  // an end that has not been sent yet
+        const std::weak_ptr<int> token = alive_;
+        if (!payOwedEnd()) return;
+        if (keySessionStranded()) endKeySession(true);
+        // Its handler may have hidden, disabled or removed the field, and nothing would end this scrub.
+        if (token.expired() || removalPendingFor(*this)) return;
+        if (!enabled() || readOnly() || scrubbing_ || !visibleInTree(*this)) return;
     }
-    if (keySessionStranded()) endKeySession(true);
     scrubStart_ = value_;
     scrubOffset_ = 0;
     double speed = 0;
@@ -385,6 +409,8 @@ void NumberField::scrubBy(float dxLayout, Modifiers mods) {
 
 void NumberField::endScrub(bool commit) {
     if (!scrubbing_) return;
+    std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for editEnded
+    if (Context* c = context()) guard.emplace(*c);
     if (!commit && value_ != scrubStart_) {
         value_ = scrubStart_;
         showValue();
@@ -392,6 +418,13 @@ void NumberField::endScrub(bool commit) {
     }
     scrubbing_ = false;
     editEnded.emit(commit);
+}
+
+bool NumberField::payOwedEnd() {
+    if (!std::exchange(endOwed_, false)) return true;
+    const std::weak_ptr<int> token = alive_;
+    editEnded.emit(true);
+    return !token.expired() && !removalPendingFor(*this);
 }
 
 void NumberField::deferEnd() {
@@ -402,36 +435,26 @@ void NumberField::deferEnd() {
 }
 
 void NumberField::afterLayout() {
-    TextField::afterLayout();
     followRegion();
-    // A throwing handler below must not strand what is still owed: ask again.
-    struct Again {
-        NumberField& f;
-        bool held = false;  // asked for when the popup closes, not before
-        ~Again() {
-            if (f.endOwed_ || (f.commitOwed_ && !held)) f.requestAfterLayout();
+    if (std::exchange(endOwed_, false)) {
+        // A throwing handler must not strand the commit a blur owes: ask again.
+        try {
+            editEnded.emit(true);
+        } catch (...) {
+            if (commitOwed_) requestAfterLayout();
+            throw;
         }
-    } again{*this};
-    if (endOwed_) {
-        endOwed_ = false;
-        editEnded.emit(true);
+        if (removalPendingFor(*this)) return;
     }
-    // A blur's commit; focus regained since leaves the entry to the next commit. With the focus in the
-    // field's menu, the entry goes on.
-    again.held = commitOwed_ && !hasFocus() && internalFocusHeld();
-    if (again.held) return;
-    if (std::exchange(commitOwed_, false) && !hasFocus()) commitEntry();
-}
-
-void NumberField::internalCommandEdited() {
-    if (hasFocus()) return;
-    commitOwed_ = true;
-    requestAfterLayout();
+    TextField::afterLayout();  // last: a blur's commit is a session after that one
 }
 
 // --- Input ------------------------------------------------------------------------------------
 
 bool NumberField::handleEvent(const Event& e) {
+    // A host may send the event itself, and the handlers may remove this field.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
     const auto toTextField = [&] {
         const bool wasComposing = composing();
         const bool used = TextField::handleEvent(e);
@@ -445,6 +468,12 @@ bool NumberField::handleEvent(const Event& e) {
         // The first pointer owns the press: another pointer's Down neither replaces it nor
         // reaches the text field.
         if (press_) return p->action == PointerAction::Down && p->type != PointerType::Touch;
+        // The end of a scrub whose release was lost comes before this press. Its handler may have
+        // hidden, disabled or removed the field: the press is gone then.
+        if (endOwed_ && p->action == PointerAction::Down && p->button == 0) {
+            if (!payOwedEnd()) return true;
+            if (!holdsCapture(*p)) return p->type != PointerType::Touch;
+        }
         // A scrub another driver opened (a DragLabel, a host) owns the gesture too.
         if (scrubbing_ && p->action == PointerAction::Down) return p->type != PointerType::Touch;
         // Read-only: no scrub, so the press is the text field's (focus, selection).
@@ -464,9 +493,6 @@ bool NumberField::handleEvent(const Event& e) {
 
 bool NumberField::handleKey(const KeyEvent& k) {
     switch (k.key) {
-    case Key::Enter:
-        if (!k.repeat) commitEntry();
-        return false;  // TextField emits submitted with the text now shown
     case Key::Escape:
         if (keySessionStranded()) {  // a key session a throwing handler left open: cancel it
             endKeySession(false);
@@ -562,10 +588,7 @@ void NumberField::focusChanged(bool gained) {
         endOwed_ = true;
         requestAfterLayout();
     }
-    if (!gained && text() != shown_) {  // no user code here: the commit runs in afterLayout()
-        commitOwed_ = true;
-        requestAfterLayout();
-    }
+    if (!gained && text() != shown_) oweCommit();  // also an entry from TextField::setText
     if (!gained && regionOutdated()) requestAfterLayout();  // a composition kept the old text
 }
 
@@ -583,11 +606,31 @@ Size NumberField::measure(Size available) {
 
 std::span<const std::string_view> NumberField::styleParts() const { return kParts; }
 
+float NumberField::affixWidth(std::size_t part, const std::string& text) const {
+    if (text.empty()) return 0;
+    const Style& ps = partStyle(part);
+    return ps.padding.left + detail::measureText(*this, ps, text, {}).w + ps.padding.right;
+}
+
 Insets NumberField::reservedInsets() const {
-    if (prefix_.empty()) return {};
-    const Style& ps = partStyle(kPrefixPart);
-    const Size t = detail::measureText(*this, ps, prefix_, {});
-    return {ps.padding.left + t.w + ps.padding.right, 0, 0, 0};
+    return {affixWidth(kPrefixPart, prefix_), 0, affixWidth(kSuffixPart, suffix_), 0};
+}
+
+void NumberField::paintAffix(Painter& p, std::size_t part, const std::string& text) const {
+    if (text.empty()) return;
+    const Style& ps = partStyle(part);
+    const Rect inner = bounds().inset(style().padding);
+    const float room = affixWidth(part, text);
+    const float w = room - ps.padding.left - ps.padding.right;
+    const float from = part == kSuffixPart ? inner.x + inner.w - room : inner.x;
+    const Rect box = detail::mirrorIf(detail::rtl(*this), bounds(), {from + ps.padding.left, inner.y, w, inner.h});
+    if (!detail::drawsText(ps, ps.foreground) || w <= 0) return;
+    // A field too narrow for it cuts it at its bounds. The tolerance is for rounding in an exact fit.
+    const Rect b = bounds();
+    const bool cut = box.x < b.x - 0.01f || box.x + box.w > b.x + b.w + 0.01f;
+    if (cut) p.pushClip(b);
+    detail::paintText(p, *this, ps, text, box, ps.foreground, {});
+    if (cut) p.popClip();
 }
 
 void NumberField::paintContent(Painter& p) {
@@ -607,15 +650,8 @@ void NumberField::paintContent(Painter& p) {
             }
         }
     }
-    if (!prefix_.empty()) {
-        const Style& ps = partStyle(kPrefixPart);
-        const Rect inner = bounds().inset(style().padding);
-        const float w = reservedInsets().left - ps.padding.left - ps.padding.right;
-        const Rect box = detail::mirrorIf(detail::rtl(*this), bounds(),
-                                          {inner.x + ps.padding.left, inner.y, w, inner.h});
-        if (detail::drawsText(ps, ps.foreground) && w > 0)
-            detail::paintText(p, *this, ps, prefix_, box, ps.foreground, {});
-    }
+    paintAffix(p, kPrefixPart, prefix_);
+    paintAffix(p, kSuffixPart, suffix_);
     TextField::paintContent(p);
 }
 
@@ -654,11 +690,18 @@ PlatformBackend::Cursor DragLabel::cursor() const {
 bool DragLabel::handleEvent(const Event& e) {
     auto* p = std::get_if<PointerEvent>(&e);
     if (!p) return Label::handleEvent(e);
+    std::optional<Context::DispatchGuard> guard;  // as NumberField's: the target's handlers may remove this label
+    if (Context* c = context()) guard.emplace(*c);
     const bool touch = p->type == PointerType::Touch;
     if (press_ && (press_->type != p->type || press_->id != p->pointerId))  // the first pointer owns it
         return p->action == PointerAction::Down && !touch;
     if (!press_) {
         if (p->action != PointerAction::Down || p->button != 0 || !target() || !target()->enabled()) return false;
+        if (NumberField* const t = target(); t->endOwed_) {  // as the field's own press
+            const bool there = t->payOwedEnd();
+            if (removalPendingFor(*this) || !holdsCapture(*p)) return !touch;
+            if (!there || target() != t || !t->enabled() || !visibleInTree(*t)) return !touch;
+        }
         press_ = Press{p->type, p->pointerId, p->pos, p->pos.x};
         detail::HoldHook::continuousDrag(*this);  // held still then dragged, it scrubs
         return !touch;  // a touch Down is never consumed
@@ -731,6 +774,7 @@ void NumberField::describeAccessibility(AccessInfo& out) const {
     // TextField's placeholder is the em dash while mixed: the name is this field's own.
     out.name = label();
     if (out.name.empty()) out.name = placeholder_;
+    describeWith(out.description, tooltip());  // what Widget put there: no copy of it
     out.range = AccessRange{minimum(), maximum(), value_, step_};
     out.states.mixed = mixed_;
     if (enabled() && !readOnly()) {
@@ -738,6 +782,17 @@ void NumberField::describeAccessibility(AccessInfo& out) const {
         out.actions.add(AccessAction::Decrement);
     }
 }
+
+void NumberField::describeWith(std::string& out, const std::string& theirs) const {
+    out = suffix_;
+    if (theirs != suffix_) detail::joinSpoken(out, theirs);
+}
+
+void NumberField::internalDescribeInvalid(std::string& out, const std::string& reason) const {
+    describeWith(out, reason);
+}
+
+void NumberField::internalDescribeApp(std::string& out, const std::string& app) const { describeWith(out, app); }
 
 bool NumberField::performAccessibilityAction(AccessAction action, const AccessArgs& args) {
     switch (action) {
@@ -749,10 +804,6 @@ bool NumberField::performAccessibilityAction(AccessAction action, const AccessAr
         stepBy(action == AccessAction::Increment ? unit : -unit);
         return true;
     }
-    case AccessAction::SetText:
-        if (!TextField::performAccessibilityAction(action, args)) return false;
-        commitEntry();  // as Enter: evaluates the entry, or reverts it
-        return true;
     default: return TextField::performAccessibilityAction(action, args);
     }
 }

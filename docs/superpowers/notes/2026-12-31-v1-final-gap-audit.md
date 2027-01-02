@@ -27,19 +27,19 @@ The user agreed on 2026-12-31 to fix all 33 before 1.0.
 
 | # | Gap |
 |---|---|
-| 54 | Checkbox, Radio and Switch text can't wrap |
-| 55 | TextEdit can't set the phone keyboard's options |
-| 56 | TextField has no signal for a finished edit |
-| 57 | A max length isn't told to screen readers |
-| 58 | NumberField has no suffix |
-| 59 | No way to append a line to a TextEdit used as a log |
-| 60 | Slider: no signal at the end of a drag, no app-made spoken value |
-| 61 | Dropdown has no type-ahead |
-| 62 | Single entries of Dropdown, ComboBox, TabBar and lists can't be disabled |
-| 63 | No row that wraps children of different widths |
-| 82 | Reported: wrapped text breaks inside Korean words; no setting keeps them whole (off by default) |
-| 83 | Reported: a text that doesn't fit can only be cut; no setting shrinks it first, down to a least size (off by default) |
-| 84 | Reported: no function keeps a piece of text, such as a sum or "+2", left to right in a right-to-left sentence; the languages guide doesn't explain it |
+| 54 | Checkbox, Radio and Switch text can't wrap. **Done in batch 14** (699d9a02, d00e9060) |
+| 55 | TextEdit can't set the phone keyboard's options. **Done in batch 14** (c46314d2, with `setEnterSubmits`) |
+| 56 | TextField has no signal for a finished edit. **Done in batch 14** (249fe3e8, a0a34b67, 1bd4fb64) |
+| 57 | A max length isn't told to screen readers. **Done in batch 14** (7a4b65b0) |
+| 58 | NumberField has no suffix. **Done in batch 14** (895e9067, 8c8d2e40) |
+| 59 | No way to append a line to a TextEdit used as a log. **Done in batch 14** (c46314d2) |
+| 60 | Slider: no signal at the end of a drag, no app-made spoken value. **Done in batch 14** (ec0c91d5, 11c959a3, 28e4bbc4, d7aaa2c5 (Windows)) |
+| 61 | Dropdown has no type-ahead. **Done in batch 14** (dc195d81) |
+| 62 | Single entries of Dropdown, ComboBox, TabBar and lists can't be disabled. **Done in batch 14** (dc195d81, 59605833 (entries and tabs), 014825e6, 11be0acd (rows)) |
+| 63 | No row that wraps children of different widths. **Done in batch 14** (f64acda3 (`WrapRow`)) |
+| 82 | Reported: wrapped text breaks inside Korean words; no setting keeps them whole (off by default). **Done in batch 14** (6d9ecc11) |
+| 83 | Reported: a text that doesn't fit can only be cut; no setting shrinks it first, down to a least size (off by default). **Done in batch 14** (85458453, d2089a12) |
+| 84 | Reported: no function keeps a piece of text, such as a sum or "+2", left to right in a right-to-left sentence; the languages guide doesn't explain it. **Done in batch 14** (e316ee4d, 37d061b7) |
 
 ## Batch 15: editors and data
 
@@ -91,6 +91,7 @@ The user goes through these one by one after the gaps above:
   a click
 - a built-in rule for muted text; an icon widget; a weak handle to a widget; an extra condition on a
   bound undo command; a word-at-position helper in `widgetbox::code`
+- type-ahead for letters outside A to Z and digits (é, Cyrillic, Korean), in lists and in a Dropdown
 
 ## For the bug review
 
@@ -114,4 +115,16 @@ The user goes through these one by one after the gaps above:
   - A plain press released over an overlapping window leaves the hover in the window it began in.
   - A drop handler that opens a native dialog may leave the widget behind it hovered (by reading only).
   - `TextEdit` doesn't draw a mark that reaches into view from the row just outside it.
-  - `layout.cpp`'s `gatherBox` allocates a vector at each arrange.
+  - `layout.cpp`'s `resolveBox` allocates a vector at each arrange.
+- Found in batch 14, all older than it, by reading only:
+  - On Linux, Windows and macOS no event tells a screen reader that only a widget's description changed.
+  - An app's own accessible description hides the invalid reason.
+  - Two fingers on two controls of a `ColorPicker`: when the first one lifts, or Escape is pressed, the second one's
+    edit ends.
+  - `minContent` with `setMaxLines(n)` takes its floor from the first n words only.
+- Left by batch 14's last review, in `PropertyGrid`, all rare and by reading only:
+  - The "text" editor owes its commit only from `edited`: without the focus, a `selectionChanged` handler that
+    refreshes the grid loses a screen reader's edit.
+  - A combo row applies the text as typed before an app's `committed` handler tidies it.
+  - While a screen reader sets the text of a focused editor, a handler that replaces the property set gets the
+    text applied to the new objects, as with Enter.

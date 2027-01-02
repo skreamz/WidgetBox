@@ -264,7 +264,7 @@ GlyphRun layoutRuns(std::span<const TextRun> runs, float scale, const TextOption
             }
         }
         const std::span<Cluster> line(cs.data() + firstUnit, cs.size() - firstUnit);
-        for (const Line& ln : breakLines(line, para.text, 0, words, breakWidth, o.wrap)) {
+        for (const Line& ln : breakLines(line, para.text, 0, words, breakWidth, o.wrap, 0, o.keepKoreanWords)) {
             std::size_t end = ln.last;
             while (end > ln.first && line[end - 1].space) --end;
             const float after = endsSpaced(units, firstUnit + ln.first, firstUnit + end) ? gap : 0.0f;

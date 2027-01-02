@@ -7,6 +7,7 @@
 #include <numeric>
 #include <optional>
 #include <type_traits>
+#include <utility>
 
 #include "icon_paint.hpp"
 #include "mirror.hpp"
@@ -91,6 +92,22 @@ const Style& TabBar::tabPartStyle(std::size_t part, WidgetStates state) const {
     return *slot;
 }
 
+bool TabBar::tabEnabled(std::uint64_t id) const {
+    const std::size_t i = indexOfId(id);
+    return i != npos && tabs_[i].info.enabled;
+}
+
+std::optional<std::size_t> TabBar::stepTab(bool on) const {
+    const std::size_t n = tabs_.size();
+    // From before the first tab when none is current.
+    const std::size_t from = current_ ? *current_ : n - 1;
+    for (std::size_t k = 1; k <= n; ++k) {
+        const std::size_t i = on || !current_ ? (from + k) % n : (from + n - k) % n;
+        if (tabs_[i].info.enabled) return i;
+    }
+    return std::nullopt;
+}
+
 // Programmatic changes.
 
 std::size_t TabBar::addTab(TabInfo info) {
@@ -103,8 +120,11 @@ void TabBar::insertTab(std::size_t index, TabInfo info) {
     cancelReorder();
     tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(index), Tab{std::move(info), nextId_++});
     ++tabsChange_;
-    if (!current_) current_ = index;
-    else if (*current_ >= index) ++*current_;
+    if (current_) {
+        if (*current_ >= index) ++*current_;
+    } else if (tabs_[index].info.enabled) {
+        current_ = index;
+    }
     hoverTab_.reset();
     hoverClose_ = false;
     revealPending_ = true;
@@ -120,8 +140,15 @@ void TabBar::removeTab(std::size_t index) {
     ++tabsChange_;
     if (current_) {
         if (*current_ == index) {
-            if (tabs_.empty()) current_.reset();
-            else if (index >= tabs_.size()) current_ = index - 1;
+            const auto on = [](const Tab& t) { return t.info.enabled; };
+            const auto at = tabs_.begin() + static_cast<std::ptrdiff_t>(index);
+            if (const auto next = std::find_if(at, tabs_.end(), on); next != tabs_.end()) {
+                current_ = static_cast<std::size_t>(next - tabs_.begin());
+            } else {
+                current_.reset();
+                for (std::size_t i = index; i-- > 0 && !current_;)
+                    if (tabs_[i].info.enabled) current_ = i;
+            }
         } else if (*current_ > index) {
             --*current_;
         }
@@ -136,8 +163,15 @@ void TabBar::removeTab(std::size_t index) {
 void TabBar::setTab(std::size_t index, TabInfo info) {
     if (index >= tabs_.size()) return;
     tabs_[index].info = std::move(info);
+    const std::uint64_t id = tabs_[index].id;
+    // A disabled tab is let go. A finger on it may still swipe the strip.
+    if (!tabs_[index].info.enabled && press_ && press_->tab == id &&
+        (press_->dragging || press_->type != PointerType::Touch))
+        cancelPress();
     layoutTabs();
     invalidateLayout();
+    if (!tabs_[index].info.enabled && outTab_ == id)
+        if (Context* c = context()) c->cancelDrag();  // last: user code (the drag's end)
 }
 
 const TabInfo& TabBar::tab(std::size_t index) const {
@@ -288,10 +322,7 @@ void TabBar::layoutTabs() {
         }
     }
     placeTabs();
-    if (revealPending_ && current_) {
-        revealPending_ = false;
-        revealTab(*current_);
-    }
+    if (std::exchange(revealPending_, false) && current_) revealTab(*current_);
     clampScroll();
 }
 
@@ -453,7 +484,7 @@ void TabBar::captureDropped(PointerType type, std::uint64_t pointerId) {
 }
 
 void TabBar::userSelect(std::size_t index, bool byKey) {
-    if (index >= tabs_.size()) return;
+    if (index >= tabs_.size() || !tabs_[index].info.enabled) return;
     revealTab(index);
     if (current_ == index) return;
     current_ = index;
@@ -483,10 +514,10 @@ void TabBar::describeAccessibilityPart(int index, AccessInfo& out) const {
     out.name = info.text;
     out.description = info.tooltip;
     out.rowIndex = index;
-    out.states.disabled = !enabled();
+    out.states.disabled = !enabled() || !info.enabled;
     out.states.selectable = true;
     out.states.selected = current_ == i;
-    if (enabled()) out.actions.add(AccessAction::Activate);
+    if (!out.states.disabled) out.actions.add(AccessAction::Activate);
 }
 
 // What shows of it: a scrolled tab may run on under the overflow button.
@@ -501,8 +532,9 @@ bool TabBar::accessibilityPartTakesPress(int index, Vec2 p, PointerType /*type*/
 
 // Activate selects the tab through userSelect, as a click on it does.
 bool TabBar::performAccessibilityPartAction(int index, AccessAction action, const AccessArgs& /*args*/) {
-    if (action != AccessAction::Activate || !enabled()) return false;
-    userSelect(static_cast<std::size_t>(index));  // user code
+    const auto i = static_cast<std::size_t>(index);
+    if (action != AccessAction::Activate || !enabled() || !tabs_[i].info.enabled) return false;
+    userSelect(i);  // user code
     return true;
 }
 
@@ -533,9 +565,19 @@ bool TabBar::tryDragOut(const PointerEvent& p) {
     if (gone(win)) return true;
     // A handler that removed the tab (or ended the press) leaves nothing to drag.
     if (!press_ || press_->tab != pressed || press_->type != p.type || press_->id != p.pointerId) return true;
+    if (!tabEnabled(pressed)) {  // disabled by the handler: setTab keeps a finger's press
+        cancelPress();
+        return true;
+    }
     if (data.formats().empty()) return false;
     cancelPress();  // the tab returns to its place; the drag owns the pointer from here
-    startDrag(p, std::move(data), std::move(options));
+    // The drag's tab, until its end (setTab). The end is not told once this bar is gone.
+    options.finished = [this, done = std::move(options.finished)](const DragResult& r) {
+        outTab_ = 0;
+        if (done) done(r);  // user code: last
+    };
+    outTab_ = pressed;
+    if (!startDrag(p, std::move(data), std::move(options))) outTab_ = 0;
     return true;
 }
 
@@ -633,7 +675,7 @@ bool TabBar::handlePointer(const PointerEvent& p) {
             if (gone(win)) return true;
             if (p.clicks == 2) {
                 const std::size_t i = indexOfId(pr.tab);
-                if (i != npos) tabDoubleClicked.emit(i);  // user code
+                if (i != npos && tabs_[i].info.enabled) tabDoubleClicked.emit(i);  // user code
             }
         }
         return true;
@@ -659,12 +701,13 @@ bool TabBar::handlePointer(const PointerEvent& p) {
             return true;
         }
         if (p.type == PointerType::Touch && !press_->decided) {
-            // A long press drags; a quicker move past the slop is a swipe.
+            // A long press drags; a quicker move past the slop is a swipe, as is any on a disabled tab.
             const float d = std::hypot(p.pos.x - press_->start.x, p.pos.y - press_->start.y);
             if (!(d > kLongPressSlop)) return true;
             press_->decided = true;
             const double held = (context() ? context()->time() : 0.0) - press_->time;
-            if (!(held >= (context() ? context()->gestureSettings().longPressSeconds : kLongPressSeconds))) {
+            const double longPress = context() ? context()->gestureSettings().longPressSeconds : kLongPressSeconds;
+            if (!tabEnabled(press_->tab) || !(held >= longPress)) {
                 press_->swiped = true;
                 press_->scroll0 = scroll_;
                 scroll_ = scroll_ + towardsEnd(press_->start.x - p.pos.x);
@@ -678,6 +721,7 @@ bool TabBar::handlePointer(const PointerEvent& p) {
                 press_->slot = indexOfId(press_->tab);
             }
         }
+        if (!tabEnabled(press_->tab)) return true;
         if (dragOut_ && !press_->outAsked) {
             const Rect b = bounds();
             // Across: travel past the distance with the pointer off the bar (above or below it).
@@ -724,6 +768,7 @@ bool TabBar::handlePointer(const PointerEvent& p) {
             }
             return true;
         }
+        if (!tabs_[index].info.enabled) return true;
         const bool closable = tabs_[index].info.closable;
         if (pr.onClose) {
             if (closable && closeRect(index).contains(p.pos)) closeRequested.emit(index);
@@ -737,7 +782,7 @@ bool TabBar::handlePointer(const PointerEvent& p) {
         if (pr.type == PointerType::Touch && under == index) {
             userSelect(index);  // user code
             if (gone(win) || pr.clicks != 2) return true;
-            if (const std::size_t i = indexOfId(pr.tab); i != npos) tabDoubleClicked.emit(i);
+            if (const std::size_t i = indexOfId(pr.tab); i != npos && tabs_[i].info.enabled) tabDoubleClicked.emit(i);
         }
         return true;
     }
@@ -752,21 +797,30 @@ bool TabBar::handleKey(const KeyEvent& k) {
     if (!k.down || tabs_.empty()) return false;
     const Modifiers& m = k.mods;
     const bool plain = !m.shift && !m.ctrl && !m.alt && !m.super;
-    const std::size_t n = tabs_.size();
-    const std::size_t cur = current_.value_or(0);
     const bool primaryOnly = m.primary && !m.shift && !m.alt && !(m.ctrl && m.super);
     auto requestClose = [&] {
-        if (!current_ || !tabs_[*current_].info.closable) return false;
+        if (!current_ || !tabs_[*current_].info.closable || !tabs_[*current_].info.enabled) return false;
         if (!k.repeat) closeRequested.emit(*current_);  // user code
         return true;
     };
     if (k.key == Key::W && primaryOnly) return requestClose();
     if (!plain) return false;
+    const auto select = [&](std::optional<std::size_t> to) {
+        if (to) userSelect(*to, true);  // user code
+        return true;
+    };
+    const auto on = [](const Tab& t) { return t.info.enabled; };
     switch (detail::sided(k.key, fromRight())) {
-    case Key::Left: userSelect(current_ ? (cur + n - 1) % n : 0, true); return true;  // to the start
-    case Key::Right: userSelect(current_ ? (cur + 1) % n : 0, true); return true;
-    case Key::Home: userSelect(0, true); return true;
-    case Key::End: userSelect(n - 1, true); return true;
+    case Key::Left: return select(stepTab(false));  // to the start
+    case Key::Right: return select(stepTab(true));
+    case Key::Home: {
+        const auto first = std::find_if(tabs_.begin(), tabs_.end(), on);
+        return first == tabs_.end() || select(static_cast<std::size_t>(first - tabs_.begin()));
+    }
+    case Key::End: {
+        const auto last = std::find_if(tabs_.rbegin(), tabs_.rend(), on);
+        return last == tabs_.rend() || select(static_cast<std::size_t>(tabs_.rend() - last) - 1);
+    }
     case Key::Delete: return requestClose();
     case Key::Menu: {
         const Rect r = current_ ? tabRect(*current_) : bounds();
@@ -785,9 +839,7 @@ bool TabBar::handleEvent(const Event& e) {
         const GamepadButton button = detail::sided(g->button, fromRight());
         const bool back = button == GamepadButton::LeftShoulder, on = button == GamepadButton::RightShoulder;
         if (!g->down || !(back || on) || tabs_.empty() || dynamic_cast<const TabView*>(parent())) return false;
-        const std::size_t n = tabs_.size();
-        const std::size_t cur = current_.value_or(0);
-        userSelect(current_ ? (back ? (cur + n - 1) % n : (cur + 1) % n) : 0, true);
+        if (const std::optional<std::size_t> to = stepTab(on)) userSelect(*to, true);  // user code
         return true;
     }
     if (auto* s = std::get_if<ScrollEvent>(&e)) {
@@ -842,7 +894,7 @@ void TabBar::fillOverflowMenu() {
             if (life.expired() || removalPendingFor(*this)) return;
             const std::size_t i = indexOfId(id);
             if (i != npos) userSelect(i);
-        });
+        }).setEnabled(t.info.enabled);
     }
 }
 
@@ -875,9 +927,12 @@ void TabBar::paint(Painter& p) {
     const Style& indicator = partStyle(2);
     auto drawTab = [&](std::size_t i, Rect r) {
         if (!(r.w > 0) || r.x >= strip.x + strip.w || r.x + r.w <= strip.x) return;
-        WidgetStates st = base;
-        if (hovered && dragged == npos && hoverTab_ == i) st |= WidgetState::Hovered;
-        if (i == pressed) st |= WidgetState::Pressed;
+        const TabInfo& info = tabs_[i].info;
+        const WidgetStates own = info.enabled ? base : base | WidgetState::Disabled;
+        const bool lit = info.enabled && hovered && dragged == npos && hoverTab_ == i;
+        WidgetStates st = own;
+        if (lit) st |= WidgetState::Hovered;
+        if (info.enabled && i == pressed) st |= WidgetState::Pressed;
         if (current_ == i) st |= WidgetState::Checked;
         // The parts' slots: tab 1, close 2, indicator 3, overflow 4, insert 5.
         const Style& ts = tabPartStyle(0, st);
@@ -891,11 +946,9 @@ void TabBar::paint(Painter& p) {
             detail::paintSkinOrFill(p, *this, 3, bar, indicator, 0);
         }
         Rect in = r.inset(ts.padding);  // left to right, as what is worked out from it
-        const TabInfo& info = tabs_[i].info;
         if (info.closable && in.w > kCloseSize) {
             const Rect c = closeIn(r, ts.padding);
-            const bool overClose = hovered && dragged == npos && hoverTab_ == i && hoverClose_;
-            const Style& cs = tabPartStyle(1, overClose ? base | WidgetState::Hovered : base);
+            const Style& cs = tabPartStyle(1, lit && hoverClose_ ? own | WidgetState::Hovered : own);
             detail::PartEffects fx(p, *this, 2, c, cs);
             detail::paintSkinOrFill(p, *this, 2, c, cs, cs.radius);
             const Vec2 m = c.center();
@@ -972,7 +1025,8 @@ void TabBar::paint(Painter& p) {
 
 bool TabBar::touchDragPending(PointerType type, std::uint64_t id) const {
     return press_ && press_->type == PointerType::Touch && press_->type == type && press_->id == id &&
-           press_->button == 0 && !press_->onClose && !press_->decided && (dragOut_ || movable_);
+           press_->button == 0 && !press_->onClose && !press_->decided && (dragOut_ || movable_) &&
+           tabEnabled(press_->tab);
 }
 
 void TabBar::dropTouchDrag(PointerType type, std::uint64_t id) {

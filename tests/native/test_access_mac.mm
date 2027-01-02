@@ -530,6 +530,19 @@ TEST_CASE("macOS: checked and expanded state changes reach the elements") {
   CHECK(r.elements().count == 2);
 }
 
+TEST_CASE("macOS: a field's help ends with its max length") {
+  Rig r;
+  auto& field = r.canvas.add<wb::TextField>();
+  field.setLabel("Nickname");
+  field.setMaxLength(12);
+  r.activate();
+  NSAccessibilityElement* e = r.element(0);
+  CHECK([[e accessibilityHelp] isEqualToString:@"At most 12 characters"]);
+  field.setAccessibleDescription("Shown to your friends");
+  r.frame();
+  CHECK([[e accessibilityHelp] isEqualToString:@"Shown to your friends, At most 12 characters"]);
+}
+
 TEST_CASE("macOS: frames are screen points") {
   // The pixel density does not enter: window units are points. userScale does.
   auto expectFrame = [](Class viewClass) {

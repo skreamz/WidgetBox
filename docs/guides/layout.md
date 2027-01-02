@@ -3,7 +3,8 @@
 This guide covers how WidgetBox's scrolling views place what they show: scroll areas and the
 virtualized item views (`ListView`, `TreeView`, `GridView`, `TableView`); how code brings a
 widget, a row or a text position into view; how they keep room for their scrollbars; how a
-`FlowGrid` flows widgets into responsive columns; how the layouts keep a widget at an aspect
+`FlowGrid` flows widgets into responsive columns; how a `WrapRow` puts widgets of different widths
+on as many lines as they need; how the layouts keep a widget at an aspect
 ratio; how a row or column places children that leave space over; and how a layout keeps
 fitting when the text grows. The widgets themselves (models,
 selection, keys) are in the README's sections on virtualized views and tables; the text
@@ -294,6 +295,32 @@ wide.layout().gridColumnSpan = 2;  // two columns and the gap between them
   the group's width. Measured at an infinite width (in a horizontally scrolling area), the
   children take one row of minimum-width columns, still within the column limits and step.
 
+## WrapRow
+
+A `WrapRow` puts its children side by side at their own widths, and starts a new line when the next
+one doesn't fit. It suits tags, filter chips and rows of buttons. Where all should be equally wide,
+use a `FlowGrid`.
+
+```cpp
+auto& tags = card.add<wb::WrapRow>();
+tags.setSpacing(6).setLineSpacing(4);
+for (const std::string& tag : item.tags) tags.add<wb::Button>(tag);
+```
+
+- `setSpacing` (default 8) is the gap between children. `setLineSpacing` is the gap between lines; it
+  is the same until you set it. `setPadding` keeps room inside the edges.
+- `setMainAlign` places the children of each line ("Aligning along the row or column" below), and
+  `crossAlign` a child within its line. A line is as tall as its tallest child.
+- A child with a `stretch` takes the room left in its own line, such as a search field after some
+  chips.
+- A child wider than the row gets the row's width, on a line of its own, so a long label there is cut
+  or wraps. With a `minSize` or `minContent` wider than the row it stays that wide, and is cut at the
+  row's end.
+- `lineCount()` is the number of lines after the last layout.
+- In a `Row` beside other widgets, give it `layout().stretch = 1` and `layout().preferred.w = 0`.
+  Otherwise it asks for its width as if it were alone in the `Row`, and the `Row` may make its
+  neighbours too narrow.
+
 ## Tables
 
 A `TableView` column's `TableColumn::sizing` says how wide it is:
@@ -410,7 +437,7 @@ cover.layout().aspectRatio = 1.f;  // a square
 cover.layout().stretch = 1;        // as large as the column leaves room for
 ```
 
-In a `Row`, `Column`, `Grid` or `Canvas`, the layout first works out the room it gives the widget
+In a `Row`, `WrapRow`, `Column`, `Grid` or `Canvas`, the layout first works out the room it gives the widget
 as usual (the slot, after stretch and margins; a Grid cell; a Canvas child's anchored rect). The
 widget then gets the largest box with its ratio inside that room and inside its `maxSize`, and
 that box is clamped to its `minSize` and `maxSize`. A minimum wins over the ratio, as it wins over
@@ -418,7 +445,7 @@ the room everywhere else, so a box held at its minimum may overhang the slot.
 
 The box is placed inside the room:
 
-- across a `Row` or `Column`, by `crossAlign`; along it, centred;
+- across a `Row`, a `WrapRow`'s line or a `Column`, by `crossAlign`; along it, centred;
 - in a `Grid` or `FlowGrid` cell or a `Canvas` child's rect, by `crossAlign` on both axes.
 
 `Align::Fill`, the default, counts as `Center`: a stretched square in a tall column sits in the
@@ -444,7 +471,7 @@ both preferred axes set, the preference is used as it is.
 
 `setMainAlign` on a `Row`, `Column` or `Panel` says where the children go along the layout's own
 direction when they do not fill it: across a `Row`, down a `Column` or `Panel`. It replaces the
-empty stretching widgets used as spacers.
+empty stretching widgets used as spacers. A `WrapRow` has it for each of its lines.
 
 ```cpp
 buttons.setSpacing(8).setMainAlign(wb::MainAlign::End);  // OK and Cancel at the right
@@ -498,11 +525,13 @@ from fixed sizes cuts text off. The dashboard example fits at a font scale of 1.
 - **Text that keeps its content size (`minContent`).** A `Row` or `Column` too small for its
   children shrinks them all in proportion, and labels are cut off. A child with
   `layout().minContent = true` never shrinks below its min-content size on the layout's main
-  axis: what it measures with no room on that axis. For a wrapping `Label` that is its widest
-  word, so it wraps to more lines instead and the `Row` grows taller (height for width); other
-  widgets (a `Counter`, a non-wrapping `Label`) keep their natural size. The others take the
+  axis: what it measures with no room on that axis. For a wrapping `Label`, `Checkbox`, `Radio` or
+  `Switch` that is its widest word (with the box beside it), so it wraps to more lines instead and
+  the `Row` grows taller (height for width); other widgets (a `Counter`, a non-wrapping `Label`)
+  keep their natural size. The others take the
   shrink. `maxSize` still caps it, a larger `minSize` wins, and when every child is at its floor
-  the rest overflows and is clipped. In a `FlowGrid` it raises the minimum column width, so the
+  the rest overflows and is clipped. In a `WrapRow` only a child alone on its line is narrowed, and
+  not below this. In a `FlowGrid` it raises the minimum column width, so the
   cards drop to fewer columns before a counter is cut. In a `Grid` it keeps a stretch column (or
   row) at least as wide as its minContent cells need, and a Grid measures each cell's height at
   the width its columns give it, so a wrapping `Label` in a narrow column gets the lines it
@@ -543,3 +572,32 @@ from fixed sizes cuts text off. The dashboard example fits at a font scale of 1.
 The dashboard's `--exit` check measures every visible `Label` and `Counter` at the width it was
 given and fails if one needs more room than it has, or if a card's content overflows the card; its
 smoke tests run it at 1 and at 1.5.
+
+### When the text has too little room
+
+**Let it wrap first.** `setWrap(true)` on a `Label`, `Checkbox`, `Radio` or `Switch` breaks the text into
+lines, and the widget grows with them. Of a `Checkbox` the box stays beside the first line, and a click on
+any line toggles it. Small text is hard to read, above all for the people who made their text larger.
+
+**Shrinking suits a short text in a fixed place:** a button among others of its size, or the title of a
+card in a game.
+
+```cpp
+title.setShrinkToFit(14);      // a Label: from its own size down to 14
+playButton.setShrinkToFit(12);
+```
+
+- The number is the least font size, in layout units. It grows with the user's text size. 0, the default,
+  turns it off.
+- The widget still asks for the room of its full size. The text shrinks only when it gets less, or when
+  a wrapped text has more lines than `setMaxLines` allows or a word wider than the room. It goes down in
+  half-unit steps, to the largest size that fits. With more room it grows back.
+- One line fits when it is no wider than the room. Wrapped text in a `Label` fits when all its lines do,
+  within `setMaxLines` too, and no word is cut in two.
+- What doesn't fit at the least size is cut, elided or wrapped as you have set.
+- Rich text shrinks as a whole, its prompts and images too. Letter spacing, outline and shadow keep their
+  sizes.
+- Each widget finds its own size, so two labels side by side can differ. A smaller text keeps its middle,
+  so it stands a little higher than larger text beside it.
+- Each new size has to be worked out and drawn. Where the room changes in every frame, as in an animation,
+  let wrapped text keep a least size not far below its own.

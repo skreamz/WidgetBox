@@ -4,12 +4,16 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <variant>
 #include <vector>
 
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/dialog.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/splitter.hpp"
 #include "widgetbox/widgets.hpp"
@@ -547,4 +551,608 @@ TEST_CASE("a hidden indeterminate progress bar in a Splitter pane does no work p
     // The bar hidden itself, too.
     ctx.update(0);
     checkHiddenSpell(ctx, bar, bar);
+}
+
+// ---- Slider edits ----
+
+namespace {
+
+using A = wb::PointerAction;
+using Log = std::vector<std::string>;
+
+// Writes a slider's signals down in order: "begin", "changed 50", "end 1".
+void record(wb::Slider& s, Log& log) {
+    s.onEditBegun([&log] { log.push_back("begin"); });
+    s.onChange([&log](float v) { log.push_back("changed " + std::to_string(std::lround(v))); });
+    s.onEditEnded([&log](bool committed) { log.push_back(committed ? "end 1" : "end 0"); });
+}
+
+struct EditFixture : Fixture {
+    Log log;
+    EditFixture() { record(s, log); }
+    // The point whose value is v.
+    wb::Vec2 at(float v) const { return {s.bounds().x + 8 + 2 * v, s.bounds().y + 10}; }
+    void press(float v, std::uint64_t id = 1, wb::PointerType t = wb::PointerType::Mouse) {
+        ptr(ctx, win, A::Down, at(v), t, id);
+    }
+    void drag(float v, std::uint64_t id = 1, wb::PointerType t = wb::PointerType::Mouse) {
+        ptr(ctx, win, A::Move, at(v), t, id);
+    }
+    void release(float v, std::uint64_t id = 1, wb::PointerType t = wb::PointerType::Mouse) {
+        ptr(ctx, win, A::Up, at(v), t, id);
+    }
+};
+
+struct Taker : wb::Column {
+    bool take(const wb::PointerEvent& e) { return capturePointer(e); }
+};
+
+// Hands its own pointer events to a slider, which cannot capture them.
+struct Forwarder : wb::Panel {
+    wb::Slider* to = nullptr;
+    bool handleEvent(const wb::Event& e) override { return to && to->handleEvent(e); }
+};
+
+}  // namespace
+
+TEST_CASE("a Slider drag is one edit") {
+    EditFixture f;
+    CHECK_FALSE(f.s.editing());
+    f.press(50);
+    CHECK(f.log == Log{"begin", "changed 50"});
+    CHECK(f.s.editing());
+    f.drag(75);
+    f.drag(75);
+    f.release(75);
+    CHECK(f.log == Log{"begin", "changed 50", "changed 75", "end 1"});
+    CHECK_FALSE(f.s.editing());
+
+    SUBCASE("a press that changes nothing is one too") {
+        f.log.clear();
+        f.press(75);
+        CHECK(f.log == Log{"begin"});
+        f.release(75);
+        CHECK(f.log == Log{"begin", "end 1"});
+    }
+    SUBCASE("another button starts none") {
+        f.log.clear();
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Down, wb::PointerType::Mouse, f.at(10), 1, 1});
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{A::Up, wb::PointerType::Mouse, f.at(10), 1, 1});
+        f.ctx.update(0);
+        CHECK(f.log.empty());
+    }
+    SUBCASE("a pointer Cancel keeps the value and commits") {
+        f.log.clear();
+        f.press(20);
+        ptr(f.ctx, f.win, A::Cancel, f.at(20));
+        CHECK(f.log == Log{"begin", "changed 20", "end 1"});
+        CHECK(f.s.value() == doctest::Approx(20));
+    }
+}
+
+TEST_CASE("each Slider step that changes the value is one edit") {
+    EditFixture f;
+    f.s.focus();
+    key(f.ctx, f.win, wb::Key::Right);
+    CHECK(f.log == Log{"begin", "changed 1", "end 1"});
+    f.log.clear();
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::Right, true, true});  // the held key repeats
+    f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{wb::GamepadButton::DPadRight, true});
+    f.ctx.update(0);
+    CHECK(f.log == Log{"begin", "changed 2", "end 1", "begin", "changed 3", "end 1"});
+    key(f.ctx, f.win, wb::Key::End);
+    f.log.clear();
+    key(f.ctx, f.win, wb::Key::End);
+    key(f.ctx, f.win, wb::Key::Right);
+    f.s.setValue(5).setRange(0, 4).setStep(2);
+    CHECK(f.log.empty());
+    CHECK_FALSE(f.s.editing());
+}
+
+TEST_CASE("a key during a Slider drag belongs to the drag's edit") {
+    EditFixture f;
+    f.press(50);
+    key(f.ctx, f.win, wb::Key::Right);
+    f.release(50);
+    CHECK(f.log == Log{"begin", "changed 50", "changed 51", "end 1"});
+}
+
+TEST_CASE("Escape during a Slider drag puts the old value back") {
+    EditFixture f;
+    f.s.setValue(10);
+    f.press(50);
+    f.drag(75);
+    f.log.clear();
+    key(f.ctx, f.win, wb::Key::Escape);
+    CHECK(f.log == Log{"changed 10", "end 0"});
+    CHECK(f.s.value() == 10);
+    CHECK_FALSE(f.s.editing());
+    // The rest of the press does nothing.
+    f.drag(90);
+    f.release(90);
+    CHECK(f.s.value() == 10);
+    CHECK(f.log.size() == 2);
+    // The next press is an edit again.
+    f.log.clear();
+    f.press(30);
+    f.release(30);
+    CHECK(f.log == Log{"begin", "changed 30", "end 1"});
+
+    SUBCASE("without a change there is no changed") {
+        f.press(30);
+        f.log.clear();
+        key(f.ctx, f.win, wb::Key::Escape);
+        CHECK(f.log == Log{"end 0"});
+    }
+    SUBCASE("the old value keeps to a range set meanwhile") {
+        f.press(80);
+        f.s.setRange(50, 100);
+        key(f.ctx, f.win, wb::Key::Escape);
+        CHECK(f.s.value() == 50);
+    }
+    SUBCASE("a key after it is an edit of its own") {
+        f.press(80);
+        key(f.ctx, f.win, wb::Key::Escape);
+        f.log.clear();
+        key(f.ctx, f.win, wb::Key::Right);
+        f.release(80);
+        CHECK(f.log == Log{"begin", "changed 31", "end 1"});
+    }
+}
+
+TEST_CASE("Escape in a dialog's slider keeps the dialog") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& dialog = win.overlay().add<wb::Dialog>("Volume");
+    auto& s = dialog.add<wb::Slider>(0.f, 100.f, 0.f);
+    dialog.open();
+    ctx.update(0);
+    ctx.update(1);
+    Log log;
+    record(s, log);
+    ptr(ctx, win, A::Down, s.bounds().center());
+    REQUIRE(s.value() == doctest::Approx(50));
+    key(ctx, win, wb::Key::Escape);
+    CHECK(dialog.isOpen());
+    CHECK(s.value() == 0);
+    CHECK(log == Log{"begin", "changed 50", "changed 0", "end 0"});
+    ptr(ctx, win, A::Up, s.bounds().center());
+    key(ctx, win, wb::Key::Escape);  // no drag: the dialog's
+    CHECK_FALSE(dialog.isOpen());
+}
+
+TEST_CASE("a Slider that loses its pointer commits after the layout") {
+    EditFixture f;
+    f.press(50);
+    f.log.clear();
+    SUBCASE("hidden") { f.s.setVisible(false); }
+    SUBCASE("disabled") { f.s.setEnabled(false); }
+    SUBCASE("hidden through its parent") { f.col.setVisible(false); }
+    CHECK(f.log.empty());  // no user code inside the call
+    CHECK(f.s.editing());
+    f.ctx.update(0);
+    CHECK(f.log == Log{"end 1"});
+    CHECK_FALSE(f.s.editing());
+    f.ctx.update(0);
+    f.release(50);
+    CHECK(f.log.size() == 1);
+    CHECK(f.s.value() == doctest::Approx(50));
+}
+
+TEST_CASE("a Slider moved to another window commits there") {
+    EditFixture f;
+    auto& other = f.ctx.createWindow({.size{400, 200}});
+    f.press(50);
+    f.log.clear();
+    f.s.moveTo(other.root());
+    CHECK(f.log.empty());
+    f.ctx.update(0);
+    CHECK(f.log == Log{"end 1"});
+}
+
+TEST_CASE("a press before a lost edit's end comes ends that edit first") {
+    EditFixture f;
+    f.press(50);
+    f.s.setEnabled(false);
+    f.s.setEnabled(true);
+    f.log.clear();
+    f.press(20);
+    f.release(20);
+    CHECK(f.log == Log{"end 1", "begin", "changed 20", "end 1"});
+}
+
+TEST_CASE("a Slider whose release never came commits at the pointer's next press") {
+    EditFixture f;
+    f.press(50);
+    f.log.clear();
+    SUBCASE("on another widget") {
+        ptr(f.ctx, f.win, A::Down, f.below.bounds().center());
+        CHECK(f.log == Log{"end 1"});
+        CHECK_FALSE(f.s.editing());
+        ptr(f.ctx, f.win, A::Up, f.below.bounds().center());
+        // A key step is an edit of its own again.
+        f.log.clear();
+        f.s.focus();
+        key(f.ctx, f.win, wb::Key::Right);
+        CHECK(f.log == Log{"begin", "changed 51", "end 1"});
+    }
+    SUBCASE("on the slider itself") {
+        f.press(20);
+        CHECK(f.log == Log{"end 1", "begin", "changed 20"});
+        f.ctx.update(0);
+        CHECK(f.s.editing());
+        f.release(20);
+        CHECK(f.log == Log{"end 1", "begin", "changed 20", "end 1"});
+    }
+}
+
+TEST_CASE("a step after a lost pointer starts from what editEnded set") {
+    EditFixture f;
+    f.press(50);
+    bool once = true;
+    f.s.onEditEnded([&](bool) {
+        if (std::exchange(once, false)) f.s.setValue(20);
+    });
+    f.s.setEnabled(false);
+    f.s.setEnabled(true);
+    f.s.focus();
+    f.log.clear();
+    key(f.ctx, f.win, wb::Key::Right);  // before the layout that would send the end
+    CHECK(f.log == Log{"end 1", "begin", "changed 21", "end 1"});
+}
+
+TEST_CASE("an owed end's handler may remove the slider at a step sent outside an update") {
+    EditFixture f;
+    f.press(50);
+    bool gone = false, goneInside = true;
+    const auto c = f.s.destroyed.connect([&] { gone = true; });
+    f.s.onEditEnded([&](bool) {
+        f.s.remove();
+        goneInside = gone;
+    });
+    f.s.setEnabled(false);
+    f.s.setEnabled(true);
+    f.log.clear();
+    CHECK(f.s.handleEvent(wb::KeyEvent{wb::Key::Right, true}));
+    CHECK_FALSE(goneInside);  // the removal waits for the step
+    f.ctx.update(0);
+    CHECK(gone);
+    CHECK(f.log == Log{"end 1"});
+}
+
+TEST_CASE("a press a parent forwards to a Slider is one whole edit") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 200}});
+    auto& row = win.root().add<Forwarder>();
+    auto& s = row.add<wb::Slider>(0.f, 100.f, 0.f);
+    row.to = &s;
+    row.layout().preferred = wb::Size{400, 100};
+    s.layout().crossAlign = wb::Align::Start;
+    ctx.update(0);
+    Log log;
+    record(s, log);
+    const wb::Vec2 below{s.bounds().center().x, s.bounds().y + s.bounds().h + 20};
+    REQUIRE(win.widgetAt(below) == &row);
+    ptr(ctx, win, A::Down, below);
+    CHECK(log == Log{"begin", "changed 50", "end 1"});
+    CHECK_FALSE(s.editing());
+    ptr(ctx, win, A::Move, {below.x + 20, below.y});
+    ptr(ctx, win, A::Up, {below.x + 20, below.y});
+    CHECK(s.value() == doctest::Approx(50));
+    CHECK(log.size() == 3);
+
+    log.clear();
+    SUBCASE("not while it is disabled") { s.setEnabled(false); }
+    SUBCASE("not while it is hidden") { s.setVisible(false); }
+    ptr(ctx, win, A::Down, {20, below.y});
+    CHECK(log.empty());
+    CHECK(s.value() == doctest::Approx(50));
+}
+
+TEST_CASE("a Slider destroyed during a drag sends nothing more") {
+    Log log;
+    {
+        EditFixture f;
+        record(f.s, log);
+        f.press(50);
+        log.clear();
+        f.s.remove();
+        f.ctx.update(0);
+        CHECK(log.empty());
+    }
+    {
+        EditFixture f;
+        record(f.s, log);
+        f.press(50);
+        log.clear();
+    }
+    CHECK(log.empty());
+}
+
+TEST_CASE("editEnded may remove the slider") {
+    EditFixture f;
+    f.s.onEditEnded([&](bool) { f.s.remove(); });
+    bool gone = false;
+    const auto c = f.s.destroyed.connect([&] { gone = true; });
+    SUBCASE("at the release") {
+        f.press(50);
+        f.release(50);
+        CHECK(f.log == Log{"begin", "changed 50", "end 1"});
+    }
+    SUBCASE("at Escape") {
+        f.press(50);
+        key(f.ctx, f.win, wb::Key::Escape);
+        CHECK(f.log == Log{"begin", "changed 50", "changed 0", "end 0"});
+    }
+    SUBCASE("at a key") {
+        f.s.focus();
+        key(f.ctx, f.win, wb::Key::Right);
+        CHECK(f.log == Log{"begin", "changed 1", "end 1"});
+    }
+    SUBCASE("after a lost pointer") {
+        f.press(50);
+        f.s.setEnabled(false);
+        f.ctx.update(0);
+        CHECK(f.log == Log{"begin", "changed 50", "end 1"});
+    }
+    SUBCASE("at the press that ends a lost edit") {
+        f.press(50);
+        f.s.setEnabled(false);
+        f.s.setEnabled(true);
+        f.press(20);
+        CHECK(f.log == Log{"begin", "changed 50", "end 1"});
+    }
+    f.ctx.update(0);
+    CHECK(gone);
+}
+
+TEST_CASE("editBegun may remove the slider") {
+    EditFixture f;
+    f.s.onEditBegun([&] { f.s.remove(); });
+    bool gone = false;
+    const auto c = f.s.destroyed.connect([&] { gone = true; });
+    SUBCASE("at a press") { f.press(50); }
+    SUBCASE("at a key") {
+        f.s.focus();
+        key(f.ctx, f.win, wb::Key::Right);
+    }
+    f.ctx.update(0);
+    CHECK(gone);
+    CHECK(f.log == Log{"begin"});
+}
+
+TEST_CASE("editBegun may hide or disable the slider") {
+    EditFixture f;
+    SUBCASE("disabled at a press: the value stays") {
+        f.s.onEditBegun([&] { f.s.setEnabled(false); });
+        f.press(50);
+        f.ctx.update(0);
+        CHECK(f.log == Log{"begin", "end 1"});
+        CHECK(f.s.value() == 0);
+    }
+    SUBCASE("hidden at a press: the value stays") {
+        f.s.onEditBegun([&] { f.s.setVisible(false); });
+        f.press(50);
+        f.ctx.update(0);
+        CHECK(f.log == Log{"begin", "end 1"});
+        CHECK(f.s.value() == 0);
+    }
+    SUBCASE("disabled at a key: the step is made") {
+        f.s.onEditBegun([&] { f.s.setEnabled(false); });
+        f.s.focus();
+        key(f.ctx, f.win, wb::Key::Right);
+        f.ctx.update(0);
+        CHECK(f.log == Log{"begin", "changed 1", "end 1"});
+    }
+    CHECK_FALSE(f.s.editing());
+}
+
+TEST_CASE("changed may remove the slider") {
+    EditFixture f;
+    bool armed = true;
+    f.s.onChange([&](float) {
+        if (armed) f.s.remove();
+    });
+    bool gone = false;
+    const auto c = f.s.destroyed.connect([&] { gone = true; });
+    SUBCASE("during a drag") {
+        f.press(50);
+        CHECK(f.log == Log{"begin", "changed 50"});
+    }
+    SUBCASE("at a key") {
+        f.s.focus();
+        key(f.ctx, f.win, wb::Key::Right);
+        CHECK(f.log == Log{"begin", "changed 1"});
+    }
+    SUBCASE("at Escape") {
+        armed = false;
+        f.press(50);
+        armed = true;
+        f.log.clear();
+        key(f.ctx, f.win, wb::Key::Escape);
+        CHECK(f.log == Log{"changed 0"});
+    }
+    f.ctx.update(0);
+    CHECK(gone);
+}
+
+TEST_CASE("editEnded may set the value or disable the slider") {
+    EditFixture f;
+    SUBCASE("setValue at the release") {
+        f.s.onEditEnded([&](bool) { f.s.setValue(30); });
+        f.press(50);
+        f.release(50);
+        CHECK(f.log == Log{"begin", "changed 50", "end 1"});
+        CHECK(f.s.value() == 30);
+    }
+    SUBCASE("setValue at Escape") {
+        f.s.onEditEnded([&](bool) { f.s.setValue(30); });
+        f.press(50);
+        key(f.ctx, f.win, wb::Key::Escape);
+        f.release(50);
+        CHECK(f.log == Log{"begin", "changed 50", "changed 0", "end 0"});
+        CHECK(f.s.value() == 30);
+    }
+    SUBCASE("disabling at the release") {
+        f.s.onEditEnded([&](bool) { f.s.setEnabled(false); });
+        f.press(50);
+        f.release(50);
+        f.ctx.update(0);
+        CHECK(f.log == Log{"begin", "changed 50", "end 1"});
+    }
+    SUBCASE("disabling at Escape, with the button still down") {
+        f.s.onEditEnded([&](bool) { f.s.setEnabled(false); });
+        f.press(50);
+        key(f.ctx, f.win, wb::Key::Escape);
+        f.ctx.update(0);
+        f.release(50);
+        CHECK(f.log == Log{"begin", "changed 50", "changed 0", "end 0"});
+    }
+    CHECK_FALSE(f.s.editing());
+}
+
+TEST_CASE("two pointers make one edit") {
+    EditFixture f;
+    const auto T = wb::PointerType::Touch;
+    f.press(25, 1, T);
+    f.press(75, 2, T);
+    f.drag(80, 2, T);
+    f.release(80, 2, T);
+    CHECK(f.log == Log{"begin", "changed 25"});
+    f.drag(50, 1, T);
+    f.release(50, 1, T);
+    CHECK(f.log == Log{"begin", "changed 25", "changed 50", "end 1"});
+
+    SUBCASE("also after Escape") {
+        f.log.clear();
+        f.press(20, 1, T);
+        key(f.ctx, f.win, wb::Key::Escape);
+        f.press(75, 2, T);
+        f.release(75, 2, T);
+        f.release(20, 1, T);
+        CHECK(f.log == Log{"begin", "changed 20", "changed 50", "end 0"});
+    }
+}
+
+TEST_CASE("setValue inside changed during a drag") {
+    EditFixture f;
+    f.s.onChange([&](float v) {
+        if (v > 60) f.s.setValue(60);
+    });
+    f.press(50);
+    f.drag(90);
+    CHECK(f.s.value() == 60);
+    CHECK(f.log == Log{"begin", "changed 50", "changed 90"});
+
+    SUBCASE("the release commits what it set") {
+        f.release(90);
+        CHECK(f.s.value() == 60);
+        CHECK(f.log.back() == "end 1");
+    }
+    SUBCASE("Escape restores the value before the press") {
+        key(f.ctx, f.win, wb::Key::Escape);
+        CHECK(f.s.value() == 0);
+        CHECK(f.log == Log{"begin", "changed 50", "changed 90", "changed 0", "end 0"});
+    }
+}
+
+TEST_CASE("an ancestor that takes a Slider's pointer commits the edit") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 200}});
+    auto& taker = win.root().add<Taker>();
+    auto& s = taker.add<wb::Slider>(0.f, 100.f, 0.f);
+    ctx.update(0);
+    Log log;
+    record(s, log);
+    const wb::Vec2 mid = s.bounds().center(), end{s.bounds().x + s.bounds().w, mid.y};
+    s.onChange([&](float v) {
+        if (v > 90) CHECK(taker.take({A::Move, wb::PointerType::Mouse, end, 0, 1}));
+    });
+    ptr(ctx, win, A::Down, mid);
+    ptr(ctx, win, A::Move, end);
+    CHECK(log == Log{"begin", "changed 50", "changed 100", "end 1"});
+    ptr(ctx, win, A::Move, mid);
+    ptr(ctx, win, A::Up, mid);
+    CHECK(s.value() == 100);
+    CHECK(log.size() == 4);
+}
+
+TEST_CASE("a throwing Slider handler never loses the end of the edit") {
+    EditFixture f;
+    std::optional<std::string> thrower;  // the signal that throws next
+    const auto maybe = [&](const std::string& who) {
+        if (thrower != who) return;
+        thrower.reset();
+        throw std::runtime_error(who);
+    };
+    f.s.onEditBegun([&] { maybe("begin"); });
+    f.s.onChange([&](float) { maybe("changed"); });
+    f.s.onEditEnded([&](bool) { maybe("end"); });
+    const auto throws = [&](const wb::Event& e) {
+        f.ctx.queueEvent(f.win.id(), e);
+        CHECK_THROWS_AS(f.ctx.update(0), std::runtime_error);
+    };
+    f.s.focus();
+
+    SUBCASE("a drag's changed: the release ends it") {
+        thrower = "changed";
+        throws(wb::PointerEvent{A::Down, wb::PointerType::Mouse, f.at(50), 0, 1});
+        CHECK(f.s.editing());
+        f.drag(60);
+        f.release(60);
+        CHECK(f.log == Log{"begin", "changed 50", "changed 60", "end 1"});
+    }
+    SUBCASE("a drag's editBegun: the release ends it") {
+        thrower = "begin";
+        throws(wb::PointerEvent{A::Down, wb::PointerType::Mouse, f.at(50), 0, 1});
+        f.release(50);
+        CHECK(f.log == Log{"begin", "end 1"});
+    }
+    SUBCASE("a step's changed: the next update ends it") {
+        thrower = "changed";
+        throws(wb::KeyEvent{wb::Key::Right, true});
+        f.ctx.update(0);
+        CHECK(f.log == Log{"begin", "changed 1", "end 1"});
+    }
+    SUBCASE("a step's editBegun") {
+        thrower = "begin";
+        throws(wb::KeyEvent{wb::Key::Right, true});
+        f.ctx.update(0);
+        CHECK(f.log == Log{"begin", "end 1"});
+        CHECK(f.s.value() == 0);
+    }
+    SUBCASE("Escape's changed: the value is back and the end says so") {
+        f.press(50);
+        thrower = "changed";
+        throws(wb::KeyEvent{wb::Key::Escape, true});
+        CHECK(f.s.value() == 0);
+        f.ctx.update(0);
+        f.release(50);
+        CHECK(f.log == Log{"begin", "changed 50", "changed 0", "end 0"});
+    }
+    SUBCASE("editEnded itself is not sent again") {
+        f.press(50);
+        thrower = "end";
+        throws(wb::PointerEvent{A::Up, wb::PointerType::Mouse, f.at(50), 0, 1});
+        f.ctx.update(0);
+        CHECK(f.log == Log{"begin", "changed 50", "end 1"});
+    }
+    CHECK_FALSE(f.s.editing());
+    // Everything works afterwards.
+    f.log.clear();
+    f.press(20);
+    f.release(20);
+    CHECK(f.log == Log{"begin", "changed 20", "end 1"});
+}
+
+TEST_CASE("a right-to-left Slider edits and restores too") {
+    EditFixture f;
+    f.win.root().setLayoutDirection(wb::LayoutDirection::RightToLeft);
+    f.ctx.update(0);
+    f.s.setValue(10);
+    const wb::Rect b = f.s.bounds();
+    ptr(f.ctx, f.win, A::Down, {b.x + b.w - 8 - 100, b.y + 10});
+    ptr(f.ctx, f.win, A::Move, {b.x + b.w - 8 - 40, b.y + 10});
+    key(f.ctx, f.win, wb::Key::Escape);
+    CHECK(f.log == Log{"begin", "changed 50", "changed 20", "changed 10", "end 0"});
 }

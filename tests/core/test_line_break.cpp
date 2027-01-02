@@ -9,6 +9,7 @@
 
 #include <doctest/doctest.h>
 
+#include <widgetbox/detail/text_layout.hpp>
 #include <widgetbox/detail/unicode_text.hpp>
 #include <widgetbox/font.hpp>
 
@@ -25,10 +26,10 @@ using Breaks = std::vector<std::uint32_t>;
 
 namespace {
 
-Breaks breaksOf(std::string_view s, const WordBreaker* words = nullptr) {
+Breaks breaksOf(std::string_view s, const WordBreaker* words = nullptr, bool korean = false) {
     Breaks out;
     LineBreakState state;
-    lineBreaks(s, 0, s.size(), state, words, out);
+    lineBreaks(s, 0, s.size(), state, words, out, korean);
     return out;
 }
 
@@ -36,6 +37,14 @@ Breaks breaksOf(std::string_view s, const WordBreaker* words = nullptr) {
 std::string marked(std::u32string_view text, const WordBreaker* words = nullptr) {
     std::string s = utf8(text);
     const Breaks breaks = breaksOf(s, words);
+    for (std::size_t i = breaks.size(); i-- > 0;) s.insert(breaks[i], 1, '|');
+    return s;
+}
+
+// The same with Korean words kept whole.
+std::string markedKorean(std::u32string_view text) {
+    std::string s = utf8(text);
+    const Breaks breaks = breaksOf(s, nullptr, true);
     for (std::size_t i = breaks.size(); i-- > 0;) s.insert(breaks[i], 1, '|');
     return s;
 }
@@ -329,4 +338,109 @@ TEST_CASE("the neighbours of a place tell most characters apart") {
     }
     CHECK(wb::detail::boundaryByNeighbours("\u4E2D\u6587", 3) == 1);
     CHECK(wb::detail::boundaryByNeighbours("\u0E01\u0E48", 3) == 0);
+}
+
+TEST_CASE("Korean words stay whole") {
+    CHECK(marked(U"\uD55C\uAD6D\uC5B4 \uBB38\uC7A5") == utf8(U"\uD55C|\uAD6D|\uC5B4 |\uBB38|\uC7A5"));
+    CHECK(markedKorean(U"\uD55C\uAD6D\uC5B4 \uBB38\uC7A5") == utf8(U"\uD55C\uAD6D\uC5B4 |\uBB38\uC7A5"));
+    // Syllables spelt with combining Jamo, one after the other and beside whole ones, and a tone mark.
+    CHECK(marked(U"\u1112\u1161\u11AB\u1100\u116E\u11A8") == utf8(U"\u1112\u1161\u11AB|\u1100\u116E\u11A8"));
+    CHECK(markedKorean(U"\u1112\u1161\u11AB\u1100\u116E\u11A8 \u1100\u1161\uAD6D\u302E\uAC00") ==
+          utf8(U"\u1112\u1161\u11AB\u1100\u116E\u11A8 |\u1100\u1161\uAD6D\u302E\uAC00"));
+    // The Jamo that stand alone, and the halfwidth ones, are Korean letters too.
+    CHECK(marked(U"\uD558\u314B\u314B") == utf8(U"\uD558|\u314B|\u314B"));
+    CHECK(markedKorean(U"\uD558\u314B\u314B \uFFA1\uFFC2") == utf8(U"\uD558\u314B\u314B |\uFFA1\uFFC2"));
+    // Signs allow what they do between Latin letters.
+    CHECK(markedKorean(U"\uC608/\uC544\uB2C8\uC624\u2014\uB05D. \uC11C\uC6B8-\uBD80\uC0B0") ==
+          utf8(U"\uC608/|\uC544\uB2C8\uC624|\u2014|\uB05D. |\uC11C\uC6B8-|\uBD80\uC0B0"));
+}
+
+TEST_CASE("a particle stays with a Latin word and a number") {
+    CHECK(marked(U"API\uB97C 3\uC6D4") == utf8(U"API|\uB97C |3|\uC6D4"));
+    CHECK(markedKorean(U"API\uB97C 3\uC6D4 \uC81C2\uC7A5 50%\uB294") ==
+          utf8(U"API\uB97C |3\uC6D4 |\uC81C2\uC7A5 |50%\uB294"));
+    // After a closing bracket or quote.
+    CHECK(markedKorean(U"\uC11C\uC6B8(Seoul)\uC740 \u201C\uB124\u201D\uB77C\uACE0 \"\uB124\"\uB77C\uACE0") ==
+          utf8(U"\uC11C\uC6B8(Seoul)\uC740 |\u201C\uB124\u201D\uB77C\uACE0 |\"\uB124\"\uB77C\uACE0"));
+}
+
+TEST_CASE("Korean beside Chinese and Japanese") {
+    CHECK(markedKorean(U"\u6F22\u5B57\uB294 \u3072\u3089\u304C\u306A\u3068\uD55C\uAE00\u3002\u30AB\u30FC\u30C9") ==
+          utf8(U"\u6F22|\u5B57|\uB294 |\u3072|\u3089|\u304C|\u306A|\u3068|\uD55C\uAE00\u3002|\u30AB\u30FC|\u30C9"));
+    // Without a Korean letter nothing changes.
+    std::mt19937 rng(82);
+    for (int round = 0; round < 3000; ++round) {
+        std::string s;
+        for (std::size_t k = rng() % 30; k > 0; --k) {
+            static constexpr std::u32string_view kOther =
+                U"ab1 .,-/$%()\"'!?\u201C\u201D\u2014\u4E00\u3002\u300C\u300D\uFF08\u3041\u30FC\uFF76\u0E01\U0001F600"
+                U"\u05D0\u0301\u200D\u3130\u318F";
+            wb::test::appendUtf8(s, kOther[rng() % kOther.size()]);
+        }
+        CAPTURE(s);
+        REQUIRE(breaksOf(s, nullptr, true) == breaksOf(s));
+    }
+}
+
+TEST_CASE("with Korean words kept whole a Korean letter breaks as a Latin one, in pieces too") {
+    std::mt19937 rng(83);
+    static constexpr std::u32string_view kLetters = U"\uD55C\uAC00\u1112\u1161\u11AB\uA960\uD7B0\u314B\uFFA1";
+    static constexpr std::u32string_view kRest =
+        U"ab19  .,-/$%()[]{}\"'!?:;\u00AB\u00BB\u201C\u201D\u2014\u00A0\u200B\u0301\u200D\u4E00\u3002\u300C\u300D"
+        U"\uFF08\u3041\u05D0\U0001F1E6\U0001F600\uFFFC";
+    for (int round = 0; round < 5000; ++round) {
+        std::string korean, latin;
+        std::vector<std::uint32_t> at;  // each byte of `korean` in `latin`
+        const auto add = [&](char32_t k, char32_t l) {
+            const std::size_t from = korean.size(), to = latin.size();
+            wb::test::appendUtf8(korean, k);
+            wb::test::appendUtf8(latin, l);
+            at.resize(korean.size(), 0);
+            at[from] = static_cast<std::uint32_t>(to);
+        };
+        for (std::size_t k = rng() % 50; k > 0; --k) {
+            if (rng() % 2 != 0) {
+                add(kLetters[rng() % kLetters.size()], U'\u00E9');
+            } else {
+                const char32_t c = kRest[rng() % kRest.size()];
+                add(c, c);
+            }
+        }
+        CAPTURE(korean);
+        Breaks got;
+        LineBreakState state;
+        for (std::size_t from = 0; from < korean.size();) {
+            const std::size_t to = std::min<std::size_t>(korean.size(), from + 1 + rng() % 9);
+            lineBreaks(korean, from, to, state, nullptr, got, true);
+            from = to;
+        }
+        REQUIRE(got == breaksOf(korean, nullptr, true));
+        for (std::uint32_t& b : got) b = at[b];
+        REQUIRE(got == breaksOf(latin));
+    }
+}
+
+TEST_CASE("keepLeftToRight's marks leave the breaks of sums and numbers as they are") {
+    // The breaks as the number of characters before them, without the marks.
+    const auto places = [](const std::string& s) {
+        Breaks out;
+        for (const std::uint32_t b : breaksOf(s)) {
+            std::uint32_t n = 0;
+            for (std::size_t i = 0; i < b;) {
+                const char32_t cp = wb::detail::decodeUtf8(s, i);
+                n += cp != 0x2066 && cp != 0x2069;
+            }
+            out.push_back(n);
+        }
+        return out;
+    };
+    for (const char* piece : {"+2", "-5", "3 - 1 = 2", "2 : 1", "(4 + 5) * 6", "+972 (3) 555-0123", "$7.50", "12%", "a-b c"})
+        for (const char* before : {"", "\u05D0\u05D1 ", "\u0627\u0644", "("})
+            for (const char* after : {"", " \u05D2", "\u062A", ")", "."}) {
+                CAPTURE(piece);
+                CAPTURE(before);
+                CAPTURE(after);
+                CHECK(places(std::string(before) + wb::keepLeftToRight(piece) + after) ==
+                      places(std::string(before) + piece + after));
+            }
 }

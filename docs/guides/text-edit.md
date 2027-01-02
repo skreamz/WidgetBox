@@ -15,7 +15,7 @@ notes.onEdited([&] { markDirty(); });
 
 auto& log = panel.add<wb::TextEdit>();
 log.setReadOnly(true).setLineLimit(10000);
-log.appendText("Build started");
+log.appendLine("Build started");
 ```
 
 ## 1. The document model
@@ -161,7 +161,7 @@ Pointer gestures:
 |---|---|
 | typed text | replaces every selection |
 | Backspace, Delete | the selection, else one caret stop (Backspace removes a whole cluster), joining lines at a line's ends; Primary: to the word's edge |
-| Enter, Shift+Enter | inserts `"\n"` (with Ctrl, Cmd or Alt it is left to the host) |
+| Enter, Shift+Enter | inserts `"\n"` (with Ctrl, Cmd or Alt it is left to the host); after `setEnterSubmits(true)` plain Enter sends instead (below) |
 | Tab | inserts the indent unit (`'\t'`, or `n` spaces after `setIndentUsingSpaces(true, n)`); with a selection spanning lines, indents every line the selections touch |
 | Shift+Tab | removes a tab, or up to `indentWidth()` leading spaces, from each line the selections touch |
 | Primary+C, Primary+X, Primary+V | copy, cut, paste (through the platform's clipboard; nothing without one) |
@@ -186,6 +186,26 @@ Pointer gestures:
 The last line has no line break of its own. So when it is cut as a whole line, pasting it back above a caret lands one line off (VS Code behaves the same).
 
 After every edit, selections that meet merge: two carets that Backspace brings together become one.
+
+### Enter that sends, and the phone's keyboard
+
+In a chat box Enter should send the message:
+
+```cpp
+auto& message = chat.add<wb::TextEdit>();
+message.setEnterSubmits(true).setReturnKey(wb::ReturnKey::Send);
+message.onSubmit([&] {
+    send(message.text());
+    message.setText("");
+});
+```
+
+- Enter emits `submitted` and adds nothing. Shift+Enter starts a new line. Enter held down sends once.
+- An input plug-in gets the key first, so the open completion list of a code editor keeps Enter. While an input method composes, Enter is its own.
+- A read-only editor sends too, as it edits nothing.
+- `submitted` comes last, after `edited`. The handler may clear the text or remove the editor.
+
+On a phone `setInputKind`, `setCapitalization` and `setAutocorrect` pick the keyboard, as on a `TextField` ([editing widgets guide](editing-widgets.md#keyboard-kinds-and-enter)). There is no password mode: that kind is ignored. `setReturnKey` only asks for a label on the Return key, and SDL3 can't show it ([mobile guide](mobile.md), section 7). Without `setEnterSubmits` a key that says "Send" would only start a new line.
 
 ### Multiple cursors and column selection
 
@@ -227,15 +247,15 @@ Composition follows TextField's rules at the primary selection:
 For logs and consoles:
 
 - `appendText(text)` inserts at the document's end without recording an undo step. The history is kept (section 2). A caret at the end stays before the new text. When the view was scrolled to the bottom before the append, it stays at the bottom, following the tail. Otherwise the view stays where the user scrolled.
+- `appendLine(text)` does the same with the text on a line of its own. It starts a new line first, unless the document is empty, so a log has no empty line at its top or bottom.
 - `setLineLimit(n)` (0, the default: none) removes the oldest lines past `n` in the same edit as the append that passes it. That edit is not only an end-append, so it clears the undo history. The view keeps the user's place while trimming (section 5, scroll anchoring).
-- `edited` is never emitted for `appendText`, `setText` or edits made through the document. It is emitted only for the user's edits, and for `cut`, `paste`, `undo`, `redo`, `replaceCurrent` and `replaceAll`.
+- `edited` is never emitted for `appendText`, `appendLine`, `setText` or edits made through the document. It is emitted only for the user's edits, and for `cut`, `paste`, `undo`, `redo`, `replaceCurrent` and `replaceAll`.
 
 A console that adds one message per line, with the newest last:
 
 ```cpp
-void say(wb::TextEdit& console, const std::string& text) {
-    console.appendText(console.document().length() > 0 ? "\n" + text : text);
-}
+console.appendLine("Compiling 12 files");
+console.appendLine("Done");
 ```
 
 With nothing selected, Primary+C copies the caret's line and its line break, so after Primary+End it copies the newest message.
@@ -278,7 +298,7 @@ Rows break, from each chunk's caret stops, by Unicode's line-breaking rules (UAX
 
 - after a run of spaces or tabs, which hang past the edge rather than start a row;
 - after a hyphen inside a word, after a slash, and before and after an em dash;
-- before and after ideographs, kana and Hangul syllables;
+- before and after ideographs, kana and Hangul syllables (`Context::setKeepKoreanWords` keeps Korean words whole);
 - never before closing brackets and punctuation (`) ] } , . ; : ! ?` and their CJK forms), nor after opening brackets, nor inside a number such as `1,234.50`;
 - in Thai, Lao, Khmer and Burmese where the app's word breaker says ([languages guide](languages.md#where-lines-break)), else between any two characters;
 - a piece wider than the row breaks before the first character that does not fit.
@@ -412,7 +432,7 @@ Keys while the bar has focus:
 
 ## 8. Extension hooks: the common rules
 
-TextEdit has the hooks a code editor builds on: styled ranges, decorations, gutters, folding, anchored pop-ups with hover and the context menu, and input plug-ins. Their types are in `<widgetbox/text_edit_hooks.hpp>`, which `text_edit.hpp` includes. The `widgetbox::code` module is built from these public hooks alone; a contract test (`tests/core/test_text_code_contract.cpp`) proves that (section 15).
+TextEdit has the hooks a code editor builds on: styled ranges, decorations, gutters, folding, anchored pop-ups with hover and the context menu, and input plug-ins. Their types are in `<widgetbox/text_edit_hooks.hpp>`, which `text_edit.hpp` includes. The `widgetbox::code` module is built from these public hooks alone, apart from the phone keyboard's defaults; a contract test (`tests/core/test_text_code_contract.cpp`) proves that (section 15).
 
 Four rules hold for every hook:
 

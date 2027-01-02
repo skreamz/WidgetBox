@@ -4,18 +4,30 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <span>
 
 #include "widgetbox/widget.hpp"
 
 namespace wb::detail {
 
-// Sanitising helpers shared by the layout containers (layout.cpp, flow_grid.cpp).
+// Sanitising helpers shared by the layout containers (layout.cpp, flow_grid.cpp, wrap_row.cpp).
 // NaN, infinite and negative values all become 0.
 inline float clean(float v) { return std::isfinite(v) && v > 0.f ? v : 0.f; }
 // A maximum: NaN means none (+inf); negatives become 0.
 inline float cleanMax(float v) { return std::isnan(v) ? std::numeric_limits<float>::infinity() : std::max(v, 0.f); }
 inline float clampTo(float v, float lo, float hi) { return std::min(std::max(v, lo), hi); }
 inline Insets cleanInsets(Insets i) { return {clean(i.left), clean(i.top), clean(i.right), clean(i.bottom)}; }
+inline Rect cleanRect(Rect r) {
+    return {std::isfinite(r.x) ? r.x : 0.f, std::isfinite(r.y) ? r.y : 0.f, clean(r.w), clean(r.h)};
+}
+// Available size minus padding, clamped at 0; unbounded (NaN or infinite) is +inf.
+inline float availInner(float v, float pad) {
+    return std::isfinite(v) ? std::max(0.f, v - pad) : std::numeric_limits<float>::infinity();
+}
+
+// The float error allowed in a sum of sizes, margins and gaps: a residue below it is no free space,
+// and a position that close under a whole unit counts as on it.
+inline constexpr float kLayoutSlack = 0.01f;
 
 // Read-only access: the non-const Widget::layout() would invalidate layout mid-arrange.
 inline const LayoutParams& paramsOf(const Widget& w) { return w.layout(); }
@@ -61,9 +73,29 @@ Size preferredSize(Widget& c, Size available, std::optional<float> fixedWidth = 
 
 // A minContent child's floor on one axis (vertical: the height): what it measures with zero
 // room on that axis and `avail` across, within its limits `l`. With an aspect ratio, the natural
-// size the ratio gives the measure (unshrunk). 0 without minContent. Shared by Row, Column, Grid
-// and FlowGrid.
+// size the ratio gives the measure (unshrunk). 0 without minContent. Shared by Row, Column,
+// WrapRow, Grid and FlowGrid.
 float minContentOf(Widget& c, bool vertical, Size avail, const Limits& l);
+
+// A child of a Row, Column (vertical) or WrapRow line while it is laid out: its sizes, limits and
+// margins along the main axis and across (cross...).
+struct BoxItem {
+    Widget* w;
+    float pref, lo, hi, size, cross, crossLo, crossHi, stretch, lead, trail, crossLead, crossTrail;
+    // An aspect child's main size at which its ratio box fills the cross room: stretch space
+    // beyond it goes to the other stretch children first (infinite without a ratio).
+    float fill = std::numeric_limits<float>::infinity();
+};
+
+// The steps the box layouts are made of. boxItem: c at its preferred size within `avail` (each axis
+// finite and not negative, or +inf), its cross margins taken off.
+BoxItem boxItem(Widget& c, bool vertical, Size avail);
+// Gives `free` to the items with a stretch, or when it is negative shrinks each toward its `lo`.
+void distributeBox(std::span<BoxItem> items, float free);
+// Height for width, not for a Column: the height of each item at its final size, within `innerCross`.
+void measureRowHeights(std::span<BoxItem> items, float innerCross);
+// Arranges the sized items in `room`, as arrangeBoxChildren does.
+void arrangeBoxItems(Widget& self, std::span<BoxItem> items, bool vertical, Rect room, float gap, MainAlign align);
 
 // A Column's (vertical) or Row's measure of self's visible children within `inner` (padding
 // already removed; NaN or infinite: unbounded), with `spacing` between them: the content size,

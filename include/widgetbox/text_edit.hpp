@@ -36,6 +36,10 @@ class Row;
 class TextEdit;
 class TextField;
 
+namespace detail {
+struct CodeKeyboard;  // a CodeEditor's keyboard options (src/code/code_detail.hpp)
+}
+
 /// How a TextEdit breaks long lines: Off scrolls horizontally, Viewport wraps rows to the text
 /// box's width (vertical scrolling only).
 enum class WrapMode { Off, Viewport };
@@ -283,6 +287,8 @@ private:
 ///   remove they still reveal the caret. A run of plain
 ///   Backspaces, or of plain Deletes, is one undo step (EditMerge::Deleting).
 /// - Enter (plain or with Shift) inserts `"\n"`; with Ctrl, Cmd or Alt it is left to the host.
+///   After setEnterSubmits(true) plain Enter emits `submitted` and inserts nothing; a repeat (Enter
+///   held) does not submit again.
 /// - Tab inserts the indent unit (`'\t'`, or indentWidth() spaces after setIndentUsingSpaces);
 ///   when a selection spans lines it indents every line the selections touch (a selection ending
 ///   at a line's start does not touch that line) and the selections stay over them. Shift+Tab
@@ -336,7 +342,7 @@ private:
 /// Read-only (setReadOnly(true)): moving, selecting, copying and scrolling work; typing, cut,
 /// paste, undo, redo, Backspace, Delete, Enter and Tab are refused and their keys bubble (so does
 /// every letter key without Primary); edits by code still apply. acceptsTextInput() is false, so
-/// phones show no keyboard.
+/// phones show no keyboard. An Enter that submits (setEnterSubmits) still does (it edits nothing).
 ///
 /// Public calls that edit (setText, appendText, cut, paste, undo, redo, applyEdits, insertText,
 /// typeText) hold a Context::DispatchGuard, so a document handler may remove the editor during them.
@@ -344,6 +350,7 @@ private:
 /// Logs and consoles: appendText adds text at the document's end without recording it, so the
 /// undo history is kept (TextDocument's end-append rule); a caret at the end stays before the new
 /// text. When the view was scrolled to the bottom before the append, it stays at the bottom.
+/// appendLine does the same with each text on a line of its own.
 /// setLineLimit(n) (0, the default: none) removes the oldest lines past n in the same edit as an
 /// append (an unrecorded edit that is not only an end-append, so the history is cleared).
 ///
@@ -609,11 +616,12 @@ private:
 /// Input plug-ins (TextEditPlugin, added with addPlugin): their keyDown, textInput and pointerDown
 /// hooks see keys, typed text and presses before the TextEdit does and may consume them; edited
 /// and selectionChanged follow the edits and selection changes of input (see TextEditPlugin). The
-/// end of an input event (and of a public edit command, a find-bar or context-menu action) runs,
-/// in order: the plug-ins' edited hooks (when it edited; they may edit), the plug-ins'
+/// end of an input event (and of a public edit command, a find-bar or context-menu action) runs, in
+/// order: the plug-ins' edited hooks (when it edited; they may edit), the plug-ins'
 /// selectionChanged hooks and the selectionChanged signal (when the selections changed), then the
-/// edited signal. Edit API (for plug-ins and hosts): applyEdits, insertText and typeText. Called
-/// inside an input event (from a hook, or from a handler the event runs), their edits are part of
+/// edited signal, and submitted last (after an Enter that submits). Edit API (for plug-ins and
+/// hosts): applyEdits, insertText and typeText. Called inside an input event (from a hook, or from
+/// a handler the event runs), their edits are part of
 /// that event: one edited at its end, and one undo step, since every recorded edit after the
 /// event's first is recorded with EditMerge::Join (so a pairer's ")" after a typed "(" and an
 /// edited hook's edit after Enter join the event's step, while a run of typed letters still merges
@@ -677,7 +685,7 @@ public:
     /// never trimmed and never character-filtered, they are refused as a whole (rejected fires,
     /// nothing changes, their selectionsAfter is not applied) when the result passes the limit
     /// and has more clusters than before (one that does not grow the text always passes), or when
-    /// the validator refuses the result.
+    /// the validator refuses the result. Screen readers are told the limit, as a TextField's.
     TextEdit& setMaxLength(std::size_t clusters);
     /// The max length (0: none).
     std::size_t maxLength() const;
@@ -710,9 +718,47 @@ public:
     /// Inserts text at the document's end without recording an undo step (see "Logs and
     /// consoles" above). Emits nothing.
     TextEdit& appendText(std::string_view text);
-    /// The most lines appendText keeps (0: unlimited, the default). Applies at the next append.
+    /// Adds text as a new last line: appendText of a line break and text, or of text alone while the
+    /// document is empty, in one edit. So no empty line is left at the top or the bottom of a log. An
+    /// empty first line leaves the document empty: the next line then takes its place. Text may hold
+    /// line breaks of its own. Emits nothing.
+    TextEdit& appendLine(std::string_view text);
+    /// The most lines appendText and appendLine keep (0: unlimited, the default). Applies at the next append.
     TextEdit& setLineLimit(std::size_t lines);
     std::size_t lineLimit() const;
+    /// The kind of text, which picks the phone keyboard (default TextInputKind::Text). A TextEdit
+    /// has no password mode: TextInputKind::Password is ignored. A focused editor sends the
+    /// platform its new textInputOptions() at once. Emits nothing.
+    TextEdit& setInputKind(TextInputKind kind);
+    /// The kind set.
+    TextInputKind inputKind() const;
+    /// How the keyboard capitalises (default Capitalization::Default: as the kind does). A
+    /// code::CodeEditor turns it Off, unless this was called before it was made. A focused editor
+    /// sends the new options at once. Emits nothing.
+    TextEdit& setCapitalization(Capitalization c);
+    /// The capitalisation set.
+    Capitalization capitalization() const;
+    /// Whether the keyboard may autocorrect and suggest words (default true). A code::CodeEditor
+    /// turns it off, unless this was called before it was made. A focused editor sends the new
+    /// options at once. Emits nothing.
+    TextEdit& setAutocorrect(bool on);
+    /// The autocorrect setting.
+    bool autocorrect() const;
+    /// The Return key's label hint (default ReturnKey::Default). It changes only the label, not
+    /// what Enter does (setEnterSubmits). The SDL3 backend ignores it. A focused editor sends the
+    /// new options at once. Emits nothing.
+    TextEdit& setReturnKey(ReturnKey key);
+    /// The return key hint set.
+    ReturnKey returnKey() const;
+    /// Whether Enter sends, as in a chat box (default false: it starts a new line). On, Enter
+    /// without modifiers emits `submitted` and inserts nothing, also in read-only mode; a repeat
+    /// (Enter held) emits nothing. Shift+Enter starts a new line, and Enter with Ctrl, Cmd or Alt is
+    /// left to the host as before. A plug-in's keyDown still comes first (a CodeEditor's open completion
+    /// list keeps Enter), and while composing Enter belongs to the input method. A phone keyboard's
+    /// Return key arrives as Enter. Emits nothing.
+    TextEdit& setEnterSubmits(bool on);
+    /// Whether Enter sends.
+    bool enterSubmits() const;
     /// Shown while the document is empty (default empty).
     TextEdit& setPlaceholder(std::string text);
     const std::string& placeholder() const;
@@ -1027,6 +1073,11 @@ public:
         edited.connect(std::move(fn));
         return *this;
     }
+    /// Connects fn to submitted.
+    TextEdit& onSubmit(std::function<void()> fn) {
+        submitted.connect(std::move(fn));
+        return *this;
+    }
     /// Connects fn to selectionChanged.
     TextEdit& onSelectionChanged(std::function<void()> fn) {
         selectionChanged.connect(std::move(fn));
@@ -1082,6 +1133,8 @@ public:
     /// The primary caret's row across the text box, with the caret's x (inside the preedit while
     /// composing).
     std::optional<TextInputArea> textInputArea() const override;
+    /// Built from the keyboard hints: inputKind(), autocorrect(), capitalization() and returnKey().
+    TextInputOptions textInputOptions() const override;
     PlatformBackend::Cursor cursor() const override;
     std::string_view typeName() const override { return "TextEdit"; }
     Role role() const override { return Role::TextEdit; }
@@ -1091,12 +1144,15 @@ public:
     /// After each edit by a user gesture (typing, the editing keys, an IME commit, the find bar's
     /// Replace and Replace All) and by the public edit commands (cut, paste, undo, redo,
     /// replaceCurrent, replaceAll, typeText), once per event or call, after the plug-ins' edited
-    /// hooks; never for setText, appendText or
+    /// hooks; never for setText, appendText, appendLine or
     /// edits made through the document by code (see Keys).
     Signal<> edited;
     /// Once for each input edit the max length, the input filter or the validator refused or cut
     /// down, at the end of its event (after edited when part of it was applied).
     Signal<> rejected;
+    /// When Enter is pressed while enterSubmits(), at the end of the event; text() is the content. A
+    /// handler may clear it (setText) or remove the editor.
+    Signal<> submitted;
     /// From afterLayout() when visibleLines() changed (see "Lazy producers"): first, last.
     Signal<std::size_t, std::size_t> visibleLinesChanged;
     /// From the pointer handler, after a press in a gutter column (see "Gutters"): the column's id
@@ -1194,6 +1250,9 @@ protected:
 private:
     friend class TextFindBar;
     friend struct TestAccess;
+    /// @cond WB_INTERNAL
+    friend struct detail::CodeKeyboard;
+    /// @endcond
     /// That pointer's press is over, or another's now: no tap, no drag of text or of a selection, no
     /// drag after a touch hold comes of it. No user code.
     void forgetPress(PointerType type, std::uint64_t id) override;
@@ -1202,6 +1261,9 @@ private:
     /// How many times describeAccessibility copied the document's text (tests only, through
     /// TestAccess::accessValueCopies).
     std::size_t accessValueCopies() const;
+    /// For a CodeEditor: autocorrect and capitals off, but not what the app set itself
+    /// (setAutocorrect, setCapitalization).
+    void useCodeKeyboard();
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

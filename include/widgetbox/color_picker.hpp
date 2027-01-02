@@ -96,7 +96,8 @@ std::string formatHexColor(ColorF c, bool withAlpha);
 /// - each arrow-key press on the focused area (Left/Right saturation, Up/Down value, 0.01, 0.1
 ///   with Shift) or strip (Left/Right: hue by 1, alpha by 0.01, ten times that with Shift) that
 ///   changes the colour;
-/// - a hex entry committed by Enter or blur (blur from afterLayout()) that differs from the colour
+/// - a hex entry committed as TextField::committed says (Enter, blur, a screen reader's SetText, an
+///   edit without the focus) that differs from the colour
 ///   (a bad entry reverts with no signal; Escape while it differs reverts it and is consumed); an
 ///   entry without an alpha part keeps the alpha;
 /// - every session of a channel field (typing, scrubbing it or its DragLabel, Up/Down),
@@ -234,10 +235,13 @@ private:
     /// The one-shot session itself (the hex's commit): editBegun, colorChanged, editEnded(true),
     /// or nothing when the colour does not change.
     void editNow(const State& s, const Widget* source);
-    /// The area's and strips' press-drag sessions.
-    void beginGesture();
+    /// The area's and strips' press-drag sessions, one at a time: `by` is the control whose press
+    /// opens it (an open one ends first).
+    void beginGesture(const Widget& by);
     void gestureTo(const State& s);
     void endGesture(bool commit);
+    /// Ends the session, committed, if `by` opened it: another control's goes on.
+    void endGestureOf(const Widget& by);
     /// A channel field's value changed (index 0-2 the colour channels, 3 alpha, 4 intensity).
     void channelChanged(int index, double v);
     void setMode(int mode);
@@ -273,7 +277,7 @@ private:
     int mode_ = 0;  ///< 0 RGB, 1 HSV
     std::vector<ColorF> swatches_;
 
-    bool gesture_ = false;
+    const Widget* gesture_ = nullptr;  ///< the control whose session is open
     bool oneShot_ = false;   ///< a one-shot edit's signals are running
     bool flushing_ = false;  ///< flushEntries is running (edit() does not flush again)
     State gestureStart_{};

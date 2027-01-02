@@ -13,6 +13,7 @@
 #include "test_support.hpp"
 #include "widgetbox/accessibility.hpp"
 #include "widgetbox/color_picker.hpp"
+#include "widgetbox/combo_box.hpp"
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/detail/access_binding.hpp"
@@ -598,6 +599,185 @@ TEST_CASE("TabBar exposes role name value states and actions") {
     f.clickAt(bar.tabRect(2).center());
     CHECK(f.actOn(partOf(bar, 2), AccessAction::Activate));
     CHECK(changes.size() == 2);
+}
+
+TEST_CASE("a disabled tab is told as disabled and takes no action") {
+    Fixture f;
+    auto& bar = f.col.add<wb::TabBar>();
+    bar.addTab({.text = "One"});
+    bar.addTab({.text = "Two", .tooltip = "Not yet", .enabled = false});
+    int changes = 0;
+    bar.onCurrentChanged([&](std::optional<std::size_t>) { ++changes; });
+    f.activate();
+    CHECK_FALSE(f.part(bar, 0).info.states.disabled);
+    const wb::AccessNode& two = f.part(bar, 1);
+    CHECK(two.info.states.disabled);
+    CHECK(two.info.description == "Not yet");
+    CHECK_FALSE(two.info.actions.has(AccessAction::Activate));
+    f.actOn(partOf(bar, 1), AccessAction::Activate);
+    CHECK(bar.current() == std::size_t{0});
+    CHECK(changes == 0);
+    bar.setTab(1, {.text = "Two"});
+    f.frame();
+    f.frame();
+    CHECK_FALSE(f.part(bar, 1).info.states.disabled);
+    CHECK(f.actOn(partOf(bar, 1), AccessAction::Activate));
+    CHECK(changes == 1);
+}
+
+TEST_CASE("a Dropdown's disabled entry is told as disabled and takes no action") {
+    Fixture f;
+    auto& d = f.col.add<wb::Dropdown>(std::vector<std::string>{"Red", "Green"});
+    d.setItemEnabled(1, false);
+    int changes = 0;
+    d.onChange([&](std::size_t) { ++changes; });
+    f.activate();
+    d.open();
+    f.frame();
+    f.frame();
+    std::vector<wb::Widget*> items;
+    for (const auto& popup : f.win.overlay().children())
+        if (wb::Widget* first = findType(*popup, "DropdownItem"))
+            for (const auto& c : first->parent()->children()) items.push_back(c.get());
+    REQUIRE(items.size() == 2);
+    const wb::AccessNode* red = f.tree().node(idOf(*items[0]));
+    const wb::AccessNode* green = f.tree().node(idOf(*items[1]));
+    REQUIRE((red && green));
+    CHECK_FALSE(red->info.states.disabled);
+    CHECK(green->info.states.disabled);
+    for (const AccessAction a : {AccessAction::Activate, AccessAction::Focus}) {
+        CHECK(red->info.actions.has(a));
+        CHECK_FALSE(green->info.actions.has(a));
+    }
+    f.act(*items[1], AccessAction::Activate);
+    f.act(*items[1], AccessAction::Focus);
+    CHECK(changes == 0);
+    CHECK_FALSE(items[1]->hasFocus());
+    CHECK(d.isOpen());
+}
+
+TEST_CASE("a ComboBox's disabled row is told as disabled and takes no action") {
+    Fixture f;
+    auto& c = f.col.add<wb::ComboBox>(std::vector<std::string>{"Red", "Green"});
+    c.setItemEnabled(1, false);
+    int chosen = 0;
+    c.onItemChosen([&](std::size_t) { ++chosen; });
+    f.activate();
+    c.open();
+    f.frame();
+    f.frame();
+    wb::Widget* list = nullptr;
+    for (const auto& popup : f.win.overlay().children())
+        if (wb::Widget* found = findType(*popup, "ComboList")) list = found;
+    REQUIRE(list);
+    CHECK_FALSE(f.part(*list, 0).info.states.disabled);
+    CHECK(f.part(*list, 1).info.states.disabled);
+    CHECK_FALSE(f.part(*list, 1).info.actions.has(AccessAction::Activate));
+    CHECK_FALSE(f.part(*list, 1).info.actions.has(AccessAction::Focus));
+    f.actOn(partOf(*list, 1), AccessAction::Activate);
+    f.actOn(partOf(*list, 1), AccessAction::Focus);
+    CHECK(chosen == 0);
+    CHECK(c.highlighted() == std::size_t{0});
+    // An open list follows at once.
+    c.setItemEnabled(1, true);
+    f.frame();
+    f.frame();
+    CHECK_FALSE(f.part(*list, 1).info.states.disabled);
+}
+
+TEST_CASE("Activate on a ComboBox's row chooses it as a click does") {
+    // Who removes the ComboBox: nobody, itemChosen's handler or committed's.
+    for (const int remover : {0, 1, 2}) {
+        CAPTURE(remover);
+        Fixture f;
+        auto& c = f.col.add<wb::ComboBox>(std::vector<std::string>{"Red", "Green"});
+        std::vector<std::string> log;
+        bool gone = false;
+        c.destroyed.connect([&] { gone = true; });
+        c.onChange([&](const std::string&) { log.push_back("changed"); });  // not for a chosen item
+        c.onItemChosen([&](std::size_t i) {
+            log.push_back("chosen " + std::to_string(i));
+            if (remover == 1) c.remove();
+        });
+        c.onCommit([&](const std::string& s) {
+            log.push_back("commit " + s);
+            if (remover == 2) c.remove();
+        });
+        int felt = 0;
+        const wb::ScopedConnection conn =
+            f.ctx.feedback.connect([&](wb::UiFeedback what, wb::Widget*) { felt += what == wb::UiFeedback::Activate; });
+        f.activate();
+        c.open();
+        f.frame();
+        f.frame();
+        wb::Widget* list = findType(f.win.overlay(), "ComboList");
+        REQUIRE(list);
+        CHECK(f.part(*list, 1).info.actions.has(AccessAction::Activate));
+        CHECK(f.actOn(partOf(*list, 1), AccessAction::Activate));
+        CHECK(log == std::vector<std::string>{"chosen 1", "commit Green"});
+        CHECK(felt == 1);
+        CHECK(gone == (remover != 0));
+        if (gone) {
+            CHECK_FALSE(findType(f.win.overlay(), "ComboList"));
+        } else {
+            CHECK(c.text() == "Green");
+            CHECK_FALSE(c.isOpen());
+        }
+    }
+    // A field made read-only while its list is open chooses nothing.
+    Fixture f;
+    auto& c = f.col.add<wb::ComboBox>(std::vector<std::string>{"Red", "Green"});
+    int chosen = 0, felt = 0;
+    c.onItemChosen([&](std::size_t) { ++chosen; });
+    const wb::ScopedConnection conn = f.ctx.feedback.connect(
+        [&](wb::UiFeedback what, wb::Widget*) { felt += what == wb::UiFeedback::Activate; });
+    f.activate();
+    c.open();
+    c.setReadOnly(true);
+    f.frame();
+    f.frame();
+    wb::Widget* list = findType(f.win.overlay(), "ComboList");
+    REQUIRE(list);
+    f.actOn(partOf(*list, 1), AccessAction::Activate);
+    CHECK(chosen == 0);
+    CHECK(felt == 0);
+    CHECK(c.text().empty());
+}
+
+TEST_CASE("a ComboBox's last enabled row is not told as focused once it is disabled") {
+    Fixture f;
+    auto& c = f.col.add<wb::ComboBox>(std::vector<std::string>{"Red", "Green"});
+    c.setItemEnabled(1, false);
+    f.activate();
+    c.open();
+    f.frame();
+    f.frame();
+    wb::Widget* list = findType(f.win.overlay(), "ComboList");
+    REQUIRE(list);
+    CHECK(f.part(*list, 0).info.states.focused);
+    c.setItemEnabled(0, false);
+    f.frame();
+    f.frame();
+    CHECK_FALSE(c.highlighted());
+    for (const int i : {0, 1}) {
+        CHECK_FALSE(f.part(*list, i).info.states.focused);
+        CHECK_FALSE(f.part(*list, i).info.states.selected);
+    }
+}
+
+TEST_CASE("a Dropdown's list that takes the focus itself has the Dropdown's name") {
+    Fixture f;
+    auto& d = f.col.add<wb::Dropdown>(std::vector<std::string>{"Red", "Green"});
+    d.setLabel("Colour");
+    d.open();
+    f.frame();
+    wb::Widget* item = findType(f.win.overlay(), "DropdownItem");
+    REQUIRE(item);
+    wb::Widget& area = *item->parent();
+    CHECK(describe(area).name.empty());  // it takes no focus: only the popup is named
+    d.setItemEnabled(0, false).setItemEnabled(1, false);
+    CHECK(describe(area).states.focusable);
+    CHECK(describe(area).name == "Colour");
 }
 
 TEST_CASE("a tab's accessibility rect ends where the bar's overflow button begins") {

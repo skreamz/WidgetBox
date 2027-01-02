@@ -44,7 +44,7 @@ bool sameButValue(const AccessInfo& a, const AccessInfo& b) {
            a.selectionStart == b.selectionStart && a.selectionEnd == b.selectionEnd &&
            a.rowCount == b.rowCount && a.columnCount == b.columnCount && a.rowIndex == b.rowIndex &&
            a.columnIndex == b.columnIndex && a.level == b.level && a.labeledBy == b.labeledBy &&
-           a.scrollsFromRight == b.scrollsFromRight;
+           a.scrollsFromRight == b.scrollsFromRight && a.maxLength == b.maxLength;
 }
 
 // The value text is the same: by the stamp when both have the same nonzero one (TextEdit's
@@ -160,6 +160,7 @@ std::string AccessTree::dump(WindowId w) const {
                 text += n.info.value;
                 text += '"';
             }
+            if (n.info.maxLength >= 0) text += " maxLength=" + std::to_string(n.info.maxLength);
             appendStates(text, n.info.states);
             text += '\n';
             for (const AccessNodeId& c : n.children)
@@ -273,6 +274,7 @@ void AccessTreeBuilder::resetInfo(AccessInfo& out) {
     out.rowCount = out.columnCount = out.rowIndex = out.columnIndex = out.level = -1;
     out.labeledBy.reset();
     out.scrollsFromRight = false;
+    out.maxLength = -1;
 }
 
 std::uint32_t AccessTreeBuilder::newSlot(WindowTree& wt) {

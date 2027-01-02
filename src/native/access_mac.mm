@@ -11,7 +11,7 @@
 //   unignored ancestor (NSAccessibilityUnignoredAncestor: a plain NSView is ignored, so the
 //   window). An element holds its window id, its AccessNodeId and a weak WBMacAccessOwner, and each
 //   getter reads the live tree (Context::accessibilityTree()->node) when asked: role and subrole
-//   from macRole, label = name, help = description; value: a Heading's level (headingLevel), a
+//   from macRole, label = name, help = descriptionText; value: a Heading's level (headingLevel), a
 //   checkable's 0, 1 or 2 (mixed), a range node's number (floatSafeRange(range).now, its value
 //   text as accessibilityValueDescription), else iosValueText; min and max from the range;
 //   enabled, focused (the tree's focus), selected, expanded, and the frame in screen points. With
@@ -792,7 +792,8 @@ void unwrapClass(Class cls) {
 
 - (NSString*)accessibilityHelp {
   const wb::native::detail::mac::Live l = [self wbLive];
-  return l.node && !l.node->info.description.empty() ? nsString(l.node->info.description) : nil;
+  const std::string text = l.node ? wb::native::detail::descriptionText(l.node->info, l.ctx->strings()) : std::string();
+  return text.empty() ? nil : nsString(text);
 }
 
 // AXInvalid, "true" or "false" (as WebKit reports it): the NSAccessibility protocol has no

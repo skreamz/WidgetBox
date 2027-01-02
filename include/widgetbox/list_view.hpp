@@ -147,6 +147,7 @@ protected:
     std::string itemText(std::size_t index) override;
     void itemTextInto(std::size_t index, std::string& out) override;
     std::optional<std::size_t> modelRowCount() const override;
+    bool keyEnabled(ItemKey key) const override;  ///< ListModel::enabled
     /// Editing in place: the model's canEdit, commitEdit and text for column 0; no other column.
     ///@{
     bool canEditItem(ItemKey key, std::size_t column) const override;

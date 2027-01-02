@@ -1800,3 +1800,104 @@ TEST_CASE("an item its own expanding handler removes while it is hidden is not e
     CHECK(model->asked.empty());
     ctx.update(0);
 }
+
+// ---- Disabled items ----
+
+TEST_CASE("a disabled tree item opens and closes, by its arrow and by Left and Right") {
+    Fixture f;
+    f.store->setEnabled(f.A, false);
+    f.ctx.update(0);
+    REQUIRE(f.tree.itemAt(0));
+    CHECK(f.tree.itemAt(0)->state().has(wb::WidgetState::Disabled));
+    f.in.click(f.arrowAt(0));
+    CHECK(f.rows() == Rows{"A", "A1", "A2", "A3", "B"});
+    CHECK_FALSE(f.tree.itemAt(1)->state().has(wb::WidgetState::Disabled));
+    f.in.pointer(PointerAction::Down, f.arrowAt(0), {}, 1, PointerType::Touch);
+    f.in.pointer(PointerAction::Up, f.arrowAt(0), {}, 1, PointerType::Touch);
+    CHECK(f.rows() == Rows{"A", "B"});
+    f.tree.focus();
+    f.tree.setCurrent(f.A);
+    f.in.key(Key::Right);
+    CHECK(f.tree.isExpanded(f.A));
+    f.in.key(Key::Left);
+    CHECK_FALSE(f.tree.isExpanded(f.A));
+    CHECK(f.ranges().empty());
+    // Elsewhere on the row nothing happens, a double click neither.
+    f.in.click(f.rowAt(0));
+    f.in.click(f.rowAt(0), {}, 2);
+    CHECK_FALSE(f.tree.isExpanded(f.A));
+    CHECK(f.activations.empty());
+    CHECK(f.ranges().empty());
+}
+
+TEST_CASE("Left and Right in a tree pass over disabled items") {
+    Fixture f;
+    f.tree.expand(f.A);
+    f.tree.expand(f.A3);
+    f.store->setEnabled(f.A3, false);
+    f.store->setEnabled(f.A1, false);
+    f.ctx.update(0);
+    f.tree.focus();
+    f.tree.setCurrent(f.A);
+    f.in.key(Key::Right);
+    CHECK(f.tree.current() == f.A2);
+    f.in.key(Key::Down);
+    CHECK(f.tree.current() == f.A3a);
+    f.in.key(Key::Left);
+    CHECK(f.tree.current() == f.A);
+    f.store->setEnabled(f.A, false);
+    f.tree.setCurrent(f.A3a);
+    f.in.key(Key::Left);  // no enabled item around it
+    CHECK(f.tree.current() == f.A3a);
+    f.in.key(Key::Home);
+    CHECK(f.tree.current() == f.A2);
+}
+
+TEST_CASE("Right to left, Left and Right in a tree pass over disabled items too") {
+    Fixture f;
+    f.win.root().setLayoutDirection(wb::LayoutDirection::RightToLeft);
+    f.store->setEnabled(f.A1, false);
+    f.tree.expand(f.A);
+    f.ctx.update(0);
+    f.tree.focus();
+    f.tree.setCurrent(f.A);
+    f.in.key(Key::Left);
+    CHECK(f.tree.current() == f.A2);
+    f.in.key(Key::Right);
+    CHECK(f.tree.current() == f.A);
+}
+
+TEST_CASE("Select All and a Shift range in a tree leave disabled items out") {
+    Fixture f;
+    f.tree.setSelectionMode(SelectionMode::Multi);
+    f.tree.expand(f.A);
+    f.store->setEnabled(f.A2, false);
+    f.ctx.update(0);
+    f.tree.focus();
+    f.in.key(Key::A, {.ctrl = true});
+    CHECK(f.tree.isSelected(f.A));
+    CHECK(f.tree.isSelected(f.B));
+    CHECK_FALSE(f.tree.isSelected(f.A2));
+    CHECK(f.tree.selection().count() == 4);
+    f.in.click(f.rowAt(1));
+    f.in.click(f.rowAt(3), {.shift = true});
+    CHECK(f.tree.selection().count() == 2);
+    CHECK_FALSE(f.tree.isSelected(f.A2));
+}
+
+TEST_CASE("a removed current item goes to an enabled one, a closed item takes it disabled or not") {
+    Fixture f;
+    f.tree.expand(f.A);
+    f.store->setEnabled(f.A, false);
+    f.store->setEnabled(f.A2, false);
+    f.ctx.update(0);
+    f.tree.setCurrent(f.A1);
+    f.store->remove(f.A1);
+    CHECK(f.tree.current() == f.A3);
+    f.tree.collapse(f.A);
+    CHECK(f.tree.current() == f.A);
+    CHECK_FALSE(f.tree.itemEnabled(0));
+    f.tree.setCurrent(f.B);
+    f.store->remove(f.B);  // only the disabled A is left
+    CHECK(f.tree.current() == f.A);
+}

@@ -13,6 +13,7 @@
 #include "widgetbox/button_group.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/scale_preset.hpp"
 #include "widgetbox/theme.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -599,4 +600,132 @@ TEST_CASE("every built-in theme styles a checked Button apart from its other sta
             CHECK(checked.foreground == t.text);
         }
     }
+}
+
+// ---- Shrink to fit ----
+
+namespace {
+// The font size of the first glyph drawn (its quad is 1.2 of it high), and how many glyphs there are.
+std::pair<float, int> drawnText(const wb::DrawList& dl) {
+    float size = 0;
+    int glyphs = 0;
+    for (const auto& c : dl.commands) {
+        if (c.texture != kGlyphAtlas) continue;
+        if (glyphs == 0) {
+            float lo = 1e9f, hi = -1e9f;
+            for (unsigned i = 0; i < 6; ++i) {
+                const float y = dl.vertices[dl.indices[c.indexOffset + i]].pos.y;
+                lo = std::min(lo, y);
+                hi = std::max(hi, y);
+            }
+            size = (hi - lo) / 1.2f;
+        }
+        glyphs += static_cast<int>(c.indexCount / 6);
+    }
+    return {size, glyphs};
+}
+
+// A Button of font size 20 at a fixed width, 10 padding at its sides.
+struct ShrinkingButton {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{600, 200}});
+    wb::Button& b;
+    explicit ShrinkingButton(std::string text) : b(win.root().add<wb::Canvas>().add<wb::Button>(std::move(text))) {
+        b.setStylePatch(wb::StylePatch{.padding = wb::Insets{10, 0, 10, 0}, .fontSize = 20});
+    }
+    void width(float w) { b.layout().offsets = wb::Insets{5, 5, 5 + w, 45}; }
+    const wb::DrawList& draw() {
+        ctx.update(0);
+        return ctx.paintWindow(win);
+    }
+    float size() { return drawnText(draw()).first; }
+};
+}  // namespace
+
+TEST_CASE("a Button shrinks its text to the room, and gets the full size back") {
+    ShrinkingButton s("abcdefghij");  // 120 wide
+    CHECK(s.b.shrinkToFit() == 0);
+    s.width(80);
+    CHECK(s.size() == doctest::Approx(20));
+    CHECK(drawnText(s.draw()).second < 10);
+    const wb::Size asked = s.b.measure({600, 200});
+    CHECK(&s.b.setShrinkToFit(8) == &s.b);
+    CHECK(s.b.shrinkToFit() == 8);
+    CHECK(s.b.measure({600, 200}) == asked);
+    CHECK(s.size() == doctest::Approx(10));
+    CHECK(drawnText(s.draw()).second == 10);
+    s.width(110);
+    CHECK(s.size() == doctest::Approx(15));
+    s.width(asked.w);
+    CHECK(s.size() == doctest::Approx(20));
+    // A longer text, and a shorter one.
+    s.b.setText("abcdefghijkl");
+    CHECK(s.size() == doctest::Approx(16.5f));
+    s.b.setText("ab");
+    CHECK(s.size() == doctest::Approx(20));
+    s.width(70);
+    s.b.setText("abcdefghij");
+    CHECK(s.size() == doctest::Approx(8));
+    s.b.setShrinkToFit(std::nanf(""));
+    CHECK(s.b.shrinkToFit() == 0);
+    CHECK(s.size() == doctest::Approx(20));
+}
+
+TEST_CASE("at the least size a Button's text elides") {
+    ShrinkingButton s("abcdefghij");
+    s.b.setShrinkToFit(10);
+    s.width(56);  // 36 for the text: 6 cells of 6
+    CHECK(s.size() == doctest::Approx(10));
+    CHECK(drawnText(s.draw()).second == 6);
+    s.width(20);
+    CHECK(drawnText(s.draw()).second <= 1);
+}
+
+TEST_CASE("a larger text size fits a Button again") {
+    ShrinkingButton s("abcdefghij");
+    s.b.setShrinkToFit(8);
+    s.width(140);
+    CHECK(s.size() == doctest::Approx(20));
+    wb::ScalePreset p = s.ctx.scalePreset();
+    p.fontScale = 2;
+    s.ctx.setScalePreset(p);
+    CHECK(s.size() == doctest::Approx(20));  // of 40
+    s.width(60);
+    CHECK(s.size() == doctest::Approx(16));  // the least size, twice
+    p.fontScale = 1;
+    s.ctx.setScalePreset(p);
+    s.width(140);
+    CHECK(s.size() == doctest::Approx(20));
+}
+
+TEST_CASE("a Button with an icon and a trailing child") {
+    for (const wb::LayoutDirection d : {wb::LayoutDirection::LeftToRight, wb::LayoutDirection::RightToLeft})
+        for (const wb::Align a : {wb::Align::Start, wb::Align::Center, wb::Align::End}) {
+            CAPTURE(static_cast<int>(d));
+            CAPTURE(static_cast<int>(a));
+            ShrinkingButton s("abcdefghij");
+            s.ctx.setLayoutDirection(d);
+            auto& icon = s.b.add<Box>(wb::Size{16, 16});
+            auto& trail = s.b.add<Box>(wb::Size{10, 10});
+            s.b.setTrailing(&trail).setContentAlign(a).setShrinkToFit(8);
+            // 77.5 for the text, beside 16 + 6 + 6 + 10: 12.5 fits, 75 wide.
+            s.width(20 + 38 + 77.5f);
+            CHECK(s.size() == doctest::Approx(12.5f));
+            CHECK(drawnText(s.draw()).second == 10);
+            CHECK(icon.bounds().w == 16);
+            CHECK(trail.bounds().w == 10);
+            // The group is 75 + 38 wide, and its parts stay 6 apart.
+            const bool mirror = d == wb::LayoutDirection::RightToLeft;
+            const wb::Rect& first = mirror ? trail.bounds() : icon.bounds();
+            const wb::Rect& last = mirror ? icon.bounds() : trail.bounds();
+            CHECK(right(last) - first.x == doctest::Approx(75 + 38));
+            CHECK(std::abs(firstGlyphX(s.draw()) - (right(first) + 6)) <= 0.6f);
+            const float spare = a == wb::Align::Start ? 0.f : a == wb::Align::Center ? 1.f : 2.f;
+            CHECK(icon.bounds().x == doctest::Approx(mirror ? 5 + 125.5f - spare - 16 : 15 + spare));
+            // Less room, and the full size again.
+            s.width(20 + 38 + 60);
+            CHECK(s.size() == doctest::Approx(10));
+            s.width(300);
+            CHECK(s.size() == doctest::Approx(20));
+        }
 }

@@ -1,6 +1,6 @@
 // Where a line may start, by UAX #14 (rules LB1 to LB31). Everything the rules ask of the text before a
-// byte is in LineBreakState; what they ask of the text after it is read ahead. The one tailoring is
-// for South-East Asian text (class SA), which the rules leave to a dictionary.
+// byte is in LineBreakState; what they ask of the text after it is read ahead. South-East Asian text (class
+// SA) is tailored, which the rules leave to a dictionary, and Korean on request.
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -41,6 +41,22 @@ bool isIdeographic(LineClass c) { return c == ID || c == EB || c == EM; }
 bool isHangul(LineClass c) { return c == JL || c == JV || c == JT || c == H2 || c == H3; }
 bool isAksara(LineEntry e) { return e.cls == AK || e.cls == AS || (e.flags & unicode::kDottedCircle) != 0; }
 
+// The Korean letters that stand alone, whose class is that of the Chinese characters: the compatibility Jamo
+// and the halfwidth ones.
+bool isLoneJamo(char32_t cp) { return (cp >= 0x3131 && cp <= 0x318E) || (cp >= 0xFFA0 && cp <= 0xFFDC); }
+
+// What the rules read for `cp`. With `Korean` a Korean letter is like a Latin one in all of them, the ones that
+// ask for East Asian characters too: "\uD55C\u201D\uC740" then stays whole as "a\u201Db" does. It is a template's
+// argument so that other text costs no more.
+template <bool Korean>
+LineEntry entryOf(char32_t cp) {
+    const LineEntry e = unicode::lineEntry(cp);
+    if constexpr (Korean) {
+        if (isHangul(e.cls) || (e.cls == ID && isLoneJamo(cp))) return {AL, 0};
+    }
+    return e;
+}
+
 // The base of `state` (its last character that is no mark or space).
 struct Base {
     bool lineStart;
@@ -53,6 +69,7 @@ Base baseOf(const LineBreakState& s) {
 }
 
 // Reads the character after a base, over the marks that belong to the base.
+template <bool Korean>
 class Ahead {
 public:
     Ahead(std::string_view text, std::size_t at, std::size_t limit, StepCount& steps)
@@ -61,7 +78,7 @@ public:
     bool next(LineEntry& e) {
         while (at_ < limit_) {
             // Cut, so that not even one byte past the limit decides anything.
-            e = unicode::lineEntry(decodeUtf8(text_.substr(0, limit_), at_));
+            e = entryOf<Korean>(decodeUtf8(text_.substr(0, limit_), at_));
             ++steps_.n;
             if (!isMark(e.cls)) return true;
         }
@@ -142,6 +159,7 @@ private:
 
 // Whether a line may start at the character `next`, whose first byte is `at` and whose code point
 // ends at `after`.
+template <bool Korean>
 bool mayBreak(const LineBreakState& state, LineEntry next, std::size_t at, std::size_t after, std::string_view text,
               Words& words, StepCount& steps) {
     const Base b = baseOf(state);
@@ -153,7 +171,7 @@ bool mayBreak(const LineBreakState& state, LineEntry next, std::size_t at, std::
     if (prev == AL && n == AL) return false;
     if (prev == ID && n == ID && !(state.flags & kJoiner)) return true;
     // One byte less than the reach: that byte tells the text's end from more of it.
-    auto ahead = [&] { return Ahead(text, after, at + kLineBreakReach - 1, steps); };
+    auto ahead = [&] { return Ahead<Korean>(text, after, at + kLineBreakReach - 1, steps); };
     LineEntry e{};
 
     if (prev == BK || prev == LF || prev == NL) return true;                      // LB4, LB5
@@ -199,7 +217,7 @@ bool mayBreak(const LineBreakState& state, LineEntry next, std::size_t at, std::
     if (isLetter(prev) && (c == PR || c == PO)) return false;
     if ((c == PO || c == PR) && (state.flags & (kNumber | kClosedNumber))) return false;     // LB25
     if ((prev == PO || prev == PR) && c == OP) {
-        Ahead rest = ahead();
+        Ahead<Korean> rest = ahead();
         if (rest.next(e) && (e.cls == NU || (e.cls == IS && rest.next(e) && e.cls == NU))) return false;
     }
     if (c == NU && (prev == PO || prev == PR || prev == HY || prev == IS || (state.flags & kNumber))) return false;
@@ -281,9 +299,8 @@ void consume(LineBreakState& state, LineEntry next) {
 
 bool inWord(const LineBreakState& state) { return state.base == static_cast<std::uint8_t>(SA) + 1; }
 
-}  // namespace
-
-void lineBreaks(std::string_view text, std::size_t from, std::size_t to, LineBreakState& state,
+template <bool Korean>
+void findBreaks(std::string_view text, std::size_t from, std::size_t to, LineBreakState& state,
                 const WordBreaker* words, std::vector<std::uint32_t>& out) {
     constexpr std::uint32_t kHashStart = 0x811C9DC5u, kHashStep = 0x01000193u;  // FNV-1a
     StepCount steps;
@@ -320,9 +337,9 @@ void lineBreaks(std::string_view text, std::size_t from, std::size_t to, LineBre
             continue;
         }
         std::size_t end = at;
-        const LineEntry next = unicode::lineEntry(decodeUtf8(text, end));
+        const LineEntry next = entryOf<Korean>(decodeUtf8(text, end));
         ++steps.n;
-        if (at > from && at <= to && mayBreak(s, next, at, end, text, run, steps))
+        if (at > from && at <= to && mayBreak<Korean>(s, next, at, end, text, run, steps))
             out.push_back(static_cast<std::uint32_t>(at));
         if (at >= to) break;
         const bool wasInWord = inWord(s) && s.wordBytes > 0;
@@ -344,6 +361,14 @@ void lineBreaks(std::string_view text, std::size_t from, std::size_t to, LineBre
     }
     undo.armed = false;
     state = s;
+}
+
+}  // namespace
+
+void lineBreaks(std::string_view text, std::size_t from, std::size_t to, LineBreakState& state,
+                const WordBreaker* words, std::vector<std::uint32_t>& out, bool keepKoreanWords) {
+    if (keepKoreanWords) findBreaks<true>(text, from, to, state, words, out);
+    else findBreaks<false>(text, from, to, state, words, out);
 }
 
 }  // namespace wb::detail

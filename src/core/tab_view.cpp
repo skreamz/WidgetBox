@@ -159,7 +159,7 @@ void TabView::childDetached(Widget& child) {
     if (index == npos) return;
     const bool wasCurrent = current() == index;
     pages_.erase(pages_.begin() + static_cast<std::ptrdiff_t>(index));
-    if (bar_) bar_->removeTab(index);  // runs no user code; selects the next tab, else the previous
+    if (bar_) bar_->removeTab(index);  // runs no user code; selects the next enabled tab, else the previous
     if (wasCurrent) emitPending_ = true;
     // Hidden by this view while it was not current: a page moved elsewhere shows again (showing
     // runs no user code).
@@ -183,10 +183,7 @@ bool TabView::handleEvent(const Event& e) {
         const Widget& tabs = bar_ ? static_cast<const Widget&>(*bar_) : *this;
         const GamepadButton button = detail::sided(g->button, detail::rtl(tabs));
         if (button != GamepadButton::LeftShoulder && button != GamepadButton::RightShoulder) return false;
-        const std::size_t n = pages_.size();
-        const std::size_t cur = current().value_or(0);
-        const std::size_t next = button == GamepadButton::RightShoulder ? (cur + 1) % n : (cur + n - 1) % n;
-        if (current() != next) userSwitch(next, false);
+        step(button == GamepadButton::RightShoulder);
         return true;
     }
     auto* k = std::get_if<KeyEvent>(&e);
@@ -194,19 +191,21 @@ bool TabView::handleEvent(const Event& e) {
     const Modifiers& m = k->mods;
     // Physical Ctrl on every platform (Cmd+Tab is the OS app switcher).
     if (!m.ctrl || m.alt || m.super) return false;
-    int step = 0;
+    int dir = 0;
     switch (k->key) {
-    case Key::Tab: step = m.shift ? -1 : 1; break;
-    case Key::PageDown: step = m.shift ? 0 : 1; break;
-    case Key::PageUp: step = m.shift ? 0 : -1; break;
+    case Key::Tab: dir = m.shift ? -1 : 1; break;
+    case Key::PageDown: dir = m.shift ? 0 : 1; break;
+    case Key::PageUp: dir = m.shift ? 0 : -1; break;
     default: break;
     }
-    if (step == 0) return false;
-    const std::size_t n = pages_.size();
-    const std::size_t cur = current().value_or(0);
-    const std::size_t next = step > 0 ? (cur + 1) % n : (cur + n - 1) % n;
-    if (current() != next) userSwitch(next, false);
+    if (dir == 0) return false;
+    step(dir > 0);
     return true;
+}
+
+void TabView::step(bool on) {
+    if (!bar_) return;
+    if (const std::optional<std::size_t> next = bar_->stepTab(on); next && current() != next) userSwitch(*next, false);
 }
 
 Size TabView::measure(Size available) {

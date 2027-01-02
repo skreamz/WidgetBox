@@ -768,8 +768,7 @@ void CodeIde::writeLog(const std::vector<std::string>& lines, bool stream) {
 }
 
 void CodeIde::appendLogLine(const std::string& text) {
-    const bool empty = log_->document().length() == 0;
-    log_->appendText(empty ? text : "\n" + text);
+    log_->appendLine(text);
     std::uint16_t cls = 0;
     if (text.find(": error:") != std::string::npos || text.starts_with("FAILED") || text.starts_with("Build failed") ||
         text.starts_with("ninja: build stopped"))

@@ -48,7 +48,9 @@ class Context;
 /// PageUp/PageDown by the grid rows that fit whole in the viewport (at least one), all keeping
 /// the column (a move into a partial last row that has no cell in that column goes to the last
 /// cell; at the first or last row they stay); Home/End go to the first and last cell; the
-/// gamepad D-pad moves as the arrows. Every other key as ItemView.
+/// gamepad D-pad moves as the arrows. Every other key as ItemView. Past a disabled cell (ItemView,
+/// "Disabled rows") the row keys go on in its column, and to the nearest cell when that has none, or
+/// when the last row has no cell in the column.
 ///
 /// Marquee (rubber-band) selection, only in SelectionMode::Multi (in the other modes a press on
 /// empty space does what it does in any item view: nothing): a mouse or pen primary-button press
@@ -56,6 +58,7 @@ class Context;
 /// painted over the cells and after the scrollbars) from the press to the pointer. Its start
 /// stays on the content, so it grows as the view scrolls. It selects the cells it touches: in
 /// place of the selection at the press, or added to it when Primary was held at the press.
+/// Disabled cells are left out.
 /// The press focuses the view and does not move the current cell; a plain press on empty space
 /// without a drag clears the selection. While the pointer is within
 /// ScrollArea::kAutoScrollMargin of the viewport's top or bottom edge (or past it), a 1/60 s
@@ -225,6 +228,7 @@ protected:
     std::string itemText(std::size_t index) override;
     void itemTextInto(std::size_t index, std::string& out) override;
     std::optional<std::size_t> modelRowCount() const override;
+    bool keyEnabled(ItemKey key) const override;  ///< ListModel::enabled
     void applyRowChange(const RowChange& c, bool more) override;
     /// Editing in place: the model's canEdit, commitEdit and text for column 0; no other column.
     ///@{
@@ -273,6 +277,9 @@ private:
         ItemSelection base;  ///< kept under the marquee (Primary at the press), else empty
         ItemSelection before;  ///< the selection at the press, restored by Escape
         bool fromRight;  ///< the layout's direction when the cells were last selected
+        /// The cells asked whether they are enabled, and those that are not: once each until the model
+        /// changes, as every move of the pointer selects afresh.
+        ItemSelection asked, off;
     };
     /// The column count for a content width.
     std::size_t columnsFor(float width) const;
@@ -292,6 +299,9 @@ private:
     bool cancelPointerGesture() override;
     /// Selects base plus the cells the marquee touches (user code: selectionChanged).
     void applyMarquee();
+    /// Adds the enabled cells in [a, b] to `out`. False when user code (the model) changed the cells or
+    /// ended the marquee.
+    bool addEnabledCells(ItemSelection& out, std::size_t a, std::size_t b);
     /// Asks the minimum width function, if any, into minWAsked_ (user code).
     void askMinWidth();
     void endMarquee();

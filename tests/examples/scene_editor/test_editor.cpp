@@ -16,6 +16,7 @@
 #include "core/format.hpp"
 #include "core/scene_view.hpp"
 #include "core/skin_art.hpp"
+#include "recording_access_bridge.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
 #include "widgetbox/dock.hpp"
@@ -669,6 +670,54 @@ TEST_CASE("the inspector's Name field renames and refuses what the hierarchy ref
     f.ui.type("Start");
     f.ui.key(Key::Enter);
     CHECK(f.doc().scene().find(play)->name == "Start");
+}
+
+TEST_CASE("a text typed in the inspector is one undo entry, and none when it ends as it began") {
+    Fixture f("inspector-text");
+    const NodeId play = f.node("Play").id;
+    f.doc().select({play});
+    f.step();
+    auto* field = dynamic_cast<wb::TextField*>(f.editor->inspector().rowFor({"text"})->editor());
+    REQUIRE(field);
+    const std::size_t entries = f.doc().undo().count();
+    // Enter takes the text; the focus leaving after it takes nothing more.
+    f.ui.click(*field);
+    field->selectAll();
+    f.ui.type("Start");
+    f.ui.key(Key::Enter);
+    f.ui.key(Key::Tab);
+    CHECK(f.doc().undo().count() == entries + 1);
+    CHECK(f.doc().scene().find(play)->text == "Start");
+    // Without Enter, the focus leaving takes it.
+    f.ui.click(*field);
+    field->selectAll();
+    f.ui.type("Go");
+    f.ui.key(Key::Tab);
+    CHECK(f.doc().undo().count() == entries + 2);
+    CHECK(f.doc().scene().find(play)->text == "Go");
+    // An edit taken back is none.
+    f.ui.click(*field);
+    f.ui.type("X");
+    f.ui.key(Key::Backspace);
+    f.ui.key(Key::Enter);
+    f.ui.key(Key::Tab);
+    CHECK(f.doc().undo().count() == entries + 2);
+}
+
+TEST_CASE("a screen reader's text for the inspector's Text changes the node as one undo entry") {
+    Fixture f("inspector-reader");
+    const NodeId play = f.node("Play").id;
+    f.doc().select({play});
+    f.step();
+    const std::string before = f.doc().scene().find(play)->text;
+    const std::size_t entries = f.doc().undo().count();
+    REQUIRE(wb::test::readerSetsText(f.ctx, *f.editor->inspector().rowFor({"text"})->editor(), "Start"));
+    f.step();
+    f.step();
+    CHECK(f.doc().scene().find(play)->text == "Start");
+    CHECK(f.doc().undo().count() == entries + 1);
+    f.doc().undo().undo();
+    CHECK(f.doc().scene().find(play)->text == before);
 }
 
 TEST_CASE("cut, copy, paste, duplicate and select all edit the scene") {

@@ -11,6 +11,7 @@
 #include "reference_hud.hpp"
 #include "test_support.hpp"
 #include "widgetbox/accessibility.hpp"
+#include "widgetbox/binding_button.hpp"
 #include "widgetbox/color_picker.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/date_field.hpp"
@@ -20,6 +21,7 @@
 #include "widgetbox/layout.hpp"
 #include "widgetbox/list_view.hpp"
 #include "widgetbox/minimap.hpp"
+#include "widgetbox/number_field.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/property_grid.hpp"
 #include "widgetbox/screen_stack.hpp"
@@ -122,6 +124,45 @@ TEST_CASE("an active tree allocates nothing on frames whose descriptions do not 
     CHECK(ctx.accessibilityTree()->root(win.id())->children.size() == 41);
 }
 
+// A NumberField puts its suffix before the rest of its description, in the reused storage.
+TEST_CASE("a NumberField's long description allocates nothing on an unchanged repaint") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.title = "Numbers", .size{800, 600}});
+    auto& n = win.root().add<wb::Column>().add<wb::NumberField>(5);
+    std::string described;
+    const auto make = [&](const std::string& suffix, bool reason, bool app) {
+        n.setSuffix(suffix);
+        described = "A tooltip long enough to be on the heap as well";
+        n.setTooltip(described);
+        if (reason) n.setInvalidReason(described = "An invalid reason long enough to be on the heap");
+        if (app) n.setAccessibleDescription(described = "A description of the app's own, on the heap");
+        if (!suffix.empty()) described = suffix + ". " + described;
+    };
+    const std::string longSuffix = "kilograms per square metre of floor";
+    SUBCASE("a tooltip") { make("", false, false); }
+    SUBCASE("a suffix and a tooltip") { make("px", false, false); }
+    SUBCASE("a long suffix and a tooltip") { make(longSuffix, false, false); }
+    SUBCASE("a long suffix and an invalid reason") { make(longSuffix, true, false); }
+    SUBCASE("a long suffix and the app's description") { make(longSuffix, true, true); }
+    CountingBridge bridge;
+    ctx.setAccessibilityBridge(&bridge);
+    ctx.setScreenReaderActive(true);
+    auto frame = [&] {
+        ctx.requestRedraw();
+        ctx.update(1.0 / 60);
+        ctx.render();
+    };
+    for (int i = 0; i < 30; ++i) frame();
+    const std::size_t events = bridge.events;
+    const std::size_t before = wb::test::allocations();
+    for (int i = 0; i < 60; ++i) frame();
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
+    CHECK(bridge.events == events);
+    CHECK(ctx.accessibilityTree()->node({n.serial(), 0})->info.description == described);
+    ctx.setAccessibilityBridge(nullptr);
+}
+
 // The reference HUD with a screen reader active: every frame the bars, the counter, the minimap,
 // the compass and the anchors change, so the tree is described and compared again, values are
 // held by the throttle and its timer wakes the host. The bridge keeps no event (it clears its
@@ -209,6 +250,28 @@ TEST_CASE("a flush with linked labels and no change allocates nothing") {
     CHECK(t.node({c.serial(), 0})->info.name == "A widget label long enough to be on the heap");
     CHECK(t.node({d.serial(), 0})->info.name == "A text of its own long enough to be on the heap");
     ctx.setAccessibilityBridge(nullptr);
+}
+
+TEST_CASE("a binding button's long description allocates nothing") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 100}});
+    auto& col = win.root().add<wb::Column>();
+    auto& b = col.add<wb::BindingButton>(wb::GamepadButton::A);
+    const std::string tip = "A tooltip long enough to need the heap for its characters";
+    const std::string why = "An invalid reason long enough to need the heap for its characters";
+    b.setTooltip(tip);
+    ctx.update(0);
+    for (const bool invalid : {false, true}) {
+        CAPTURE(invalid);
+        if (invalid) b.setInvalidReason(why);
+        wb::AccessInfo info;
+        b.describeAccessibilityInto(info);  // the strings grow once
+        const std::size_t before = wb::test::allocations();
+        for (int i = 0; i < 10; ++i) b.describeAccessibilityInto(info);
+        const std::size_t after = wb::test::allocations();
+        CHECK(after - before == 0);
+        CHECK(info.description == (invalid ? why : tip));
+    }
 }
 
 TEST_CASE("describing a widget with no overrides allocates nothing") {

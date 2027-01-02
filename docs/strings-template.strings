@@ -750,7 +750,7 @@
 # Read by a screen reader for a field whose value can't be accepted; {description} is its description or the reason.
 #access.description_invalid = "{description}, invalid"
 
-# Android, read by a screen reader for a text field: its name, then its description.
+# Read by a screen reader for a text field: two texts after each other. On Android its name and its description, elsewhere its description and how long it may be.
 #access.name_and_description = "{name}, {description}"
 
 # Windows, read by a screen reader: what kind of control it is, a cell of a table.
@@ -1022,3 +1022,7 @@
 
 # A button for a control that has no key or controller button, on a page for changing controls.
 #binding.none = "Not set"
+
+# Read by a screen reader at the end of a text field's description: how long its text may be.
+#access.max_length.one = "At most {count} character"
+#access.max_length.other = "At most {count} characters"

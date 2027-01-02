@@ -20,16 +20,17 @@ namespace wb {
 /// A least-recently-used cache of FontProvider::shape and FontProvider::measure results.
 /// An entry is keyed on its kind (shape or measure), the text, the font (its family, weight and
 /// italic), the bit patterns of `size`, `scale`, `opts.maxWidth`, `opts.letterSpacing` and
-/// `opts.lineHeight`, `opts.maxLines`, `opts.wrap`, `opts.elide`, `opts.direction` and
-/// `opts.singleRun`. The FontKey calls ask the provider's shapeFor and measureFor; the family calls
-/// are the FontKey calls with FontKey{family}. Shape and measure
+/// `opts.lineHeight`, `opts.maxLines`, `opts.wrap`, `opts.elide`, `opts.direction`,
+/// `opts.singleRun` and `opts.keepKoreanWords`. The FontKey calls ask the provider's shapeFor and
+/// measureFor; the family calls are the FontKey calls with FontKey{family}. Shape and measure
 /// entries share one LRU, bounded by both `capacity()` entries and `byteBudget()` bytes: after an
 /// insertion, least recently used entries are evicted until both hold. An entry's bytes are
-/// estimated as its key (about the text and family lengths plus 46, 9 more for a variant), plus for a shape entry the
-/// glyph records (two Rects, a TextureId and a cluster per glyph, and the marks of colour glyphs), plus kEntryOverhead.
-/// Text longer than kMaxCachedTextBytes bytes is never cached: shape() and measure() call the
-/// provider directly and store nothing (a long, edited TextField would otherwise fill the cache
-/// with one copy per keystroke). Such a call counts as neither a hit nor a miss.
+/// estimated as its key (about the text and family lengths plus 46, 9 more for a variant), plus for
+/// a shape entry the glyph records (two Rects, a TextureId and a cluster per glyph, and the marks
+/// of colour glyphs), plus kEntryOverhead. Text longer than kMaxCachedTextBytes bytes is never
+/// cached: shape() and measure() call the provider directly and store nothing (a long, edited
+/// TextField would otherwise fill the cache with one copy per keystroke). Such a call counts as
+/// neither a hit nor a miss.
 /// Every other shape() and measure() call first compares the provider's address and its
 /// atlasGeneration(), fontsGeneration() and wordBreakerGeneration() with those the entries were
 /// made with, and clears the cache when any differs, so a cached GlyphRun never refers to recycled

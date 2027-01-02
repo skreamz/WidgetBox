@@ -266,7 +266,8 @@ void Calendar::hoverWithinChanged(bool inside) {
     if (!inside) setHoverCell(-1);
 }
 
-void Calendar::captureDropped(PointerType, std::uint64_t) {
+void Calendar::captureDropped(PointerType type, std::uint64_t pointerId) {
+    if (type != pressType_ || pointerId != pressId_) return;  // another finger's
     click_.reset();
     if (!pressed_) return;
     pressed_.reset();
@@ -310,6 +311,8 @@ bool Calendar::handleEvent(const Event& e) {
             if (pe->button != 0) return false;
             if (pe->type != PointerType::Touch) setHoverCell(cellAt(pe->pos).value_or(-1));
             pressed_ = cellDate(cellAt(pe->pos).value_or(-1));
+            pressType_ = pe->type;
+            pressId_ = pe->pointerId;
             invalidatePaint();
             return true;
         case PointerAction::Up: {

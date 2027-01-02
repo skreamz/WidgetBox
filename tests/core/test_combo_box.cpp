@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -604,6 +605,7 @@ TEST_CASE("a committed handler may remove the ComboBox") {
     f.type("e");
     REQUIRE(f.cb.isOpen());
     SUBCASE("Enter") { f.key(Key::Enter); }
+    SUBCASE("Enter sent by a direct call") { f.cb.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}}); }
     SUBCASE("blur") { f.key(Key::Tab); }
     SUBCASE("choice") {
         f.key(Key::Down);
@@ -613,6 +615,22 @@ TEST_CASE("a committed handler may remove the ComboBox") {
     CHECK(popups(f.win).empty());
     f.ctx.update(1);
     f.key(Key::Escape);
+}
+
+TEST_CASE("a changed handler may remove the ComboBox during typing that a host sends itself") {
+    Fixture f;
+    f.focusField();
+    bool gone = false;
+    f.cb.destroyed.connect([&gone] { gone = true; });
+    f.cb.changed.connect([&f](const std::string&) { f.cb.remove(); });
+    SUBCASE("a text") { f.cb.handleEvent(wb::TextInputEvent{"e"}); }
+    SUBCASE("a key") {
+        f.cb.setText("ab");
+        f.cb.selectAll();
+        f.cb.handleEvent(wb::KeyEvent{Key::Backspace, true, false, {}});
+    }
+    CHECK(gone);
+    CHECK(popups(f.win).empty());
 }
 
 TEST_CASE("an itemChosen handler may replace the items and re-open the list") {
@@ -649,4 +667,349 @@ TEST_CASE("a double click on a ComboBox's text follows the click count") {
     CHECK(f.cb.selectedText().empty());
     press(2);
     CHECK(f.cb.selectedText() == "hello");
+}
+
+TEST_CASE("a ComboBox commits once") {
+    Fixture f;
+    // Through the base class: there is one signal.
+    static_cast<wb::TextField&>(f.cb).onCommit([&](const std::string& s) { f.log.push_back("base:" + s); });
+    f.cb.onSubmit([&](const std::string& s) { f.log.push_back("submit:" + s); });
+    f.focusField();
+    SUBCASE("Enter, then blur") {
+        f.type("Foo");
+        f.key(Key::Enter);
+        f.key(Key::Tab);
+        CHECK(f.log == std::vector<std::string>{"commit:Foo", "base:Foo", "submit:Foo"});
+    }
+    SUBCASE("blur") {
+        f.type("Foo");
+        f.key(Key::Tab);
+        CHECK(f.log == std::vector<std::string>{"commit:Foo", "base:Foo"});
+    }
+    SUBCASE("a chosen item, then Enter and blur") {
+        f.type("wat");
+        f.key(Key::Down);
+        f.key(Key::Enter);
+        f.key(Key::Enter);
+        f.key(Key::Tab);
+        CHECK(f.log == std::vector<std::string>{"chosen:4", "commit:Water", "base:Water", "submit:Water"});
+    }
+    SUBCASE("refused custom text") {
+        f.cb.setCustomTextAllowed(false);
+        f.type("Foo");
+        f.key(Key::Enter);
+        f.key(Key::Tab);
+        CHECK(f.log == std::vector<std::string>{"submit:"});
+        CHECK(f.cb.text().empty());
+    }
+    CHECK_FALSE(f.cb.isOpen());
+}
+
+TEST_CASE("text set on a ComboBox through a TextField is the commit baseline too") {
+    Fixture f;
+    f.focusField();
+    f.type("x");
+    static_cast<wb::TextField&>(f.cb).setText("UI");
+    f.key(Key::Tab);
+    CHECK(f.log.empty());
+}
+
+TEST_CASE("a ComboBox removed by its committed handler emits no submitted") {
+    Fixture f;
+    int submits = 0;
+    f.cb.onSubmit([&](const std::string&) { ++submits; }).onCommit([&](const std::string&) { f.cb.remove(); });
+    f.focusField();
+    f.type("x");
+    SUBCASE("through the window") { f.key(Key::Enter); }
+    SUBCASE("through a direct call") { f.cb.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}}); }
+    CHECK(f.log == std::vector<std::string>{"commit:x"});
+    CHECK(submits == 0);
+    CHECK(f.col.children().size() == 1);
+}
+
+TEST_CASE("text a handler of Enter sets does not open a ComboBox's list") {
+    Fixture f;
+    SUBCASE("committed") {
+        f.cb.onCommit([&](const std::string&) { f.cb.setText(""); });
+    }
+    SUBCASE("submitted") {
+        f.cb.onSubmit([&](const std::string&) { f.cb.setText(""); });
+    }
+    f.focusField();
+    f.type("x");
+    f.key(Key::Enter);
+    CHECK(f.cb.text().empty());
+    CHECK_FALSE(f.cb.isOpen());
+}
+
+TEST_CASE("setText inside changed is part of a ComboBox's edit") {
+    Fixture f;
+    SUBCASE("setText") {
+        f.cb.onChange([&](const std::string& s) { f.cb.setText(s + "!"); });
+        f.focusField();
+        f.type("x");
+        f.key(Key::Enter);
+        f.key(Key::Tab);
+        CHECK(f.log == std::vector<std::string>{"commit:x!"});
+    }
+    SUBCASE("setCurrentIndex") {
+        f.cb.onChange([&](const std::string&) { f.cb.setCurrentIndex(3); });
+        f.focusField();
+        f.type("u");
+        f.key(Key::Tab);
+        CHECK(f.log == std::vector<std::string>{"commit:UI"});
+    }
+    SUBCASE("refused custom text goes back to the last commit") {
+        f.cb.setText("Water");
+        f.cb.setCustomTextAllowed(false);
+        f.cb.onChange([&](const std::string& s) { f.cb.setText(s + "!"); });
+        f.focusField();
+        f.type("x");
+        f.key(Key::Tab);
+        CHECK(f.cb.text() == "Water");
+        CHECK(f.log.empty());
+    }
+    SUBCASE("an item chosen by the handler is committed once") {
+        bool once = false;
+        f.cb.onChange([&](const std::string&) {
+            if (std::exchange(once, true)) return;
+            f.cb.open();
+            f.cb.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}});
+        });
+        f.focusField();
+        f.type("x");
+        f.key(Key::Tab);
+        CHECK(f.log == std::vector<std::string>{"chosen:0", "commit:Default"});
+    }
+}
+
+TEST_CASE("setText inside a ComboBox's rejected keeps an edit that is not committed") {
+    Fixture f;
+    f.cb.setMaxLength(2);
+    f.cb.rejected.connect([&] { f.cb.setText("UI"); });
+    f.focusField();
+    std::vector<std::string> want;
+    SUBCASE("refused after typing") {
+        f.type("a");
+        f.type("b");
+        f.type("c");
+        want = {"commit:UI"};
+    }
+    SUBCASE("refused on an untouched field") {
+        f.cb.setText("ab");
+        f.type("c");
+    }
+    REQUIRE(f.cb.text() == "UI");
+    f.key(Key::Tab);
+    CHECK(f.log == want);
+}
+
+// ---- Disabled entries ----
+
+TEST_CASE("setItemEnabled and itemEnabled on a ComboBox") {
+    Fixture f;
+    CHECK(f.cb.itemEnabled(4));
+    CHECK_FALSE(f.cb.itemEnabled(5));
+    f.cb.setItemEnabled(5, false).setItemEnabled(1, false);
+    CHECK_FALSE(f.cb.itemEnabled(1));
+    CHECK(f.cb.itemEnabled(0));
+    f.cb.setCurrentIndex(1);  // app code may
+    CHECK(f.cb.text() == "Enemy");
+    CHECK(f.cb.currentIndex() == std::size_t{1});
+    f.cb.setItems(kItems);
+    CHECK(f.cb.itemEnabled(1));
+    CHECK(f.log.empty());
+}
+
+TEST_CASE("a ComboBox's filter shows a disabled match, which Up and Down pass over and a click does not choose") {
+    Fixture f;
+    f.cb.setItemEnabled(1, false).setItemEnabled(2, false);  // Enemy, Player
+    f.focusField();
+    f.type("e");
+    CHECK(f.cb.shownItems() == std::vector<std::size_t>{0, 1, 2, 4});
+    wb::ListView* l = listOf(f.win);
+    REQUIRE(l);
+    REQUIRE(l->itemAt(1));
+    CHECK(l->itemAt(1)->state().has(wb::WidgetState::Disabled));
+    CHECK(l->itemAt(2)->state().has(wb::WidgetState::Disabled));
+    CHECK_FALSE(l->itemAt(3)->state().has(wb::WidgetState::Disabled));
+    f.click(f.rowPoint(1));
+    CHECK(f.cb.isOpen());
+    CHECK(f.cb.hasFocus());
+    CHECK_FALSE(f.cb.highlighted());
+    f.ptr(PointerAction::Down, f.rowPoint(1), PointerType::Touch, 7);
+    f.ptr(PointerAction::Up, f.rowPoint(1), PointerType::Touch, 7);
+    CHECK(f.cb.isOpen());
+    CHECK(f.log.empty());
+    f.key(Key::Down);
+    CHECK(f.cb.highlighted() == std::size_t{0});
+    f.key(Key::Down);
+    CHECK(f.cb.highlighted() == std::size_t{4});
+    f.key(Key::Down);
+    CHECK(f.cb.highlighted() == std::size_t{4});
+    f.key(Key::Up);
+    CHECK(f.cb.highlighted() == std::size_t{0});
+    f.key(Key::Enter);
+    CHECK(f.log == std::vector<std::string>{"chosen:0", "commit:Default"});
+}
+
+TEST_CASE("Up without a highlight takes a ComboBox's last enabled row") {
+    Fixture f;
+    f.cb.setItemEnabled(4, false);
+    f.focusField();
+    f.type("e");
+    f.key(Key::Up);
+    CHECK(f.cb.highlighted() == std::size_t{2});
+}
+
+TEST_CASE("a ComboBox opens with the nearest enabled row highlighted") {
+    struct Case { int text; std::vector<std::size_t> off; std::size_t want; };
+    for (const Case& c : {Case{1, {}, 1}, Case{1, {1}, 2}, Case{4, {4}, 3}, Case{-1, {0}, 1}}) {
+        Fixture f;
+        if (c.text >= 0) f.cb.setCurrentIndex(static_cast<std::size_t>(c.text));
+        for (const std::size_t i : c.off) f.cb.setItemEnabled(i, false);
+        f.focusField();
+        f.key(Key::Down);
+        CHECK(f.cb.highlighted() == c.want);
+    }
+}
+
+TEST_CASE("typing a disabled entry's text is a custom text") {
+    for (const bool custom : {true, false}) {
+        CAPTURE(custom);
+        Fixture f;
+        f.cb.setText("UI");
+        f.cb.setCustomTextAllowed(custom).setItemEnabled(1, false);
+        f.focusField();
+        f.cb.selectAll();
+        f.type("Enemy");
+        f.key(Key::Enter);
+        CHECK(f.cb.text() == (custom ? "Enemy" : "UI"));
+        CHECK(f.log == (custom ? std::vector<std::string>{"commit:Enemy"} : std::vector<std::string>{}));
+    }
+    // An enabled entry with the same text is known.
+    Fixture f({"One", "One", "Two"});
+    f.cb.setCustomTextAllowed(false).setItemEnabled(0, false);
+    f.focusField();
+    f.type("One");
+    f.key(Key::Enter);
+    CHECK(f.log == std::vector<std::string>{"commit:One"});
+}
+
+TEST_CASE("all entries disabled in a ComboBox") {
+    Fixture f({"One", "Two"});
+    f.cb.setItemEnabled(0, false).setItemEnabled(1, false);
+    f.focusField();
+    f.key(Key::Down);
+    REQUIRE(f.cb.isOpen());
+    CHECK_FALSE(f.cb.highlighted());
+    f.key(Key::Down);
+    f.key(Key::Up);
+    CHECK_FALSE(f.cb.highlighted());
+    f.key(Key::Enter);  // nothing highlighted: commits the text, which has not changed
+    CHECK_FALSE(f.cb.isOpen());
+    CHECK(f.log.empty());
+    f.key(Key::Down);
+    REQUIRE(f.cb.isOpen());
+    f.key(Key::Escape);
+    CHECK_FALSE(f.cb.isOpen());
+}
+
+TEST_CASE("an open ComboBox list follows setItemEnabled") {
+    Fixture f;
+    f.focusField();
+    f.key(Key::Down);
+    f.key(Key::Down);
+    REQUIRE(f.cb.highlighted() == std::size_t{1});
+    f.cb.setItemEnabled(1, false);
+    CHECK(f.cb.highlighted() == std::size_t{2});  // as a Dropdown's focus
+    wb::ListView* l = listOf(f.win);
+    REQUIRE(l->itemAt(1));
+    CHECK(l->itemAt(1)->state().has(wb::WidgetState::Disabled));
+    for (const std::size_t i : {std::size_t{3}, std::size_t{4}, std::size_t{2}}) f.cb.setItemEnabled(i, false);
+    CHECK(f.cb.highlighted() == std::size_t{0});
+    f.cb.setItemEnabled(0, false);
+    CHECK_FALSE(f.cb.highlighted());
+    CHECK(f.cb.isOpen());
+    f.cb.setItemEnabled(1, true);
+    CHECK_FALSE(l->itemAt(1)->state().has(wb::WidgetState::Disabled));
+    f.key(Key::Down);
+    CHECK(f.cb.highlighted() == std::size_t{1});
+    // New items are enabled, in the open list too.
+    f.cb.setItems({"a", "b"});
+    f.ctx.update(0);
+    CHECK_FALSE(l->itemAt(0)->state().has(wb::WidgetState::Disabled));
+}
+
+TEST_CASE("a row disabled while it is pressed is not chosen") {
+    Fixture f;
+    f.focusField();
+    f.key(Key::Down);
+    f.ptr(PointerAction::Down, f.rowPoint(2));
+    f.cb.setItemEnabled(2, false);
+    f.ptr(PointerAction::Up, f.rowPoint(2));
+    CHECK(f.log.empty());
+    CHECK(f.cb.isOpen());
+}
+
+TEST_CASE("disabled rows of a ComboBox keep their place while it scrolls, and the wheel works over one") {
+    std::vector<std::string> many;
+    for (int i = 0; i < 60; ++i) many.push_back("item " + std::to_string(i));
+    Fixture f(many);
+    for (std::size_t i = 0; i < 60; i += 2) f.cb.setItemEnabled(i, false);
+    f.focusField();
+    f.key(Key::Down);
+    wb::ListView* l = listOf(f.win);
+    for (int step = 0; step < 12; ++step) {
+        f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{l->bounds().center(), {0, -1}});
+        f.ctx.update(0);
+        f.ctx.update(0);
+        for (std::size_t i = 0; i < 60; ++i)
+            if (const wb::ViewItem* it = l->itemAt(i)) CHECK(it->state().has(wb::WidgetState::Disabled) == (i % 2 == 0));
+    }
+    CHECK(l->scrollOffset().y > 100);
+}
+
+TEST_CASE("the tooltip of a disabled ComboBox row still shows") {
+    Fixture f({"a very long entry that cannot fit in the list of this field at all, whatever", "b"});
+    f.cb.layout().maxSize.w = 120;
+    f.cb.setItemEnabled(0, false);
+    f.focusField();
+    f.key(Key::Down);
+    f.ctx.update(0);
+    f.ptr(PointerAction::Move, f.rowPoint(0));
+    f.ctx.update(1);
+    f.ctx.update(0);
+    bool shown = false;
+    for (wb::Popup* p : popups(f.win)) shown = shown || (p->typeName() == "Tooltip" && p->isOpen());
+    CHECK(shown);
+}
+
+TEST_CASE("Down and Up at a ComboBox's ends show the highlighted row again") {
+    std::vector<std::string> many;
+    for (int i = 0; i < 30; ++i) many.push_back("item " + std::to_string(i));
+    for (const bool last : {true, false}) {
+        CAPTURE(last);
+        Fixture f(many);
+        const std::size_t row = last ? 29 : 0;
+        f.cb.setCurrentIndex(row);
+        f.focusField();
+        f.key(Key::Down);
+        f.ctx.update(0);
+        wb::ListView* l = listOf(f.win);
+        REQUIRE(l);
+        const auto inView = [&] {
+            const wb::Rect r = l->itemRect(row), b = l->bounds();
+            return r.y >= b.y - 0.01f && r.y + r.h <= b.y + b.h + 0.01f;
+        };
+        REQUIRE(f.cb.highlighted() == row);
+        REQUIRE(inView());
+        f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{l->bounds().center(), {0, last ? 5.f : -5.f}});
+        f.ctx.update(0);
+        REQUIRE_FALSE(inView());
+        f.key(last ? Key::Down : Key::Up);
+        f.ctx.update(0);
+        CHECK(f.cb.highlighted() == row);
+        CHECK(inView());
+    }
 }

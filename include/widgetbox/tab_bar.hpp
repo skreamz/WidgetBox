@@ -27,12 +27,14 @@ class Menu;
 class TabView;
 
 /// One tab of a TabBar: its text, an optional icon (drawn before the text, tinted with the tab's
-/// foreground when monochrome), whether it shows a close button, and its tooltip.
+/// foreground when monochrome), whether it shows a close button, its tooltip, and whether the user can
+/// use it (TabBar, "Disabled tabs"). A DockSpace makes the tabs of its panels itself, always enabled.
 struct TabInfo {
     std::string text;
     std::optional<Icon> icon{};
     bool closable = false;
     std::string tooltip{};
+    bool enabled = true;  ///< false: the user cannot select, close or drag it
 };
 
 /// A strip of tabs. typeName "TabBar", Role::TabBar, focusable (one Tab stop; a pointer press
@@ -42,6 +44,17 @@ struct TabInfo {
 /// Programmatic changes (addTab, insertTab, removeTab, setTab, moveTab, setCurrent) emit nothing;
 /// user gestures emit. The first tab added becomes current; removing the current tab makes the
 /// next one current (else the previous); a moved tab keeps being current.
+///
+/// Disabled tabs (TabInfo::enabled, changed with setTab): drawn with WidgetState::Disabled, and told to
+/// screen readers. The user cannot select, close or drag one, and it emits nothing; its tooltip shows,
+/// and other tabs can be moved past it. Keys and shoulder buttons pass over it, and its overflow menu
+/// item is disabled. App code may still select it (setCurrent), and a current tab stays current when it
+/// is disabled. The bar itself never picks one: the first enabled tab added to a bar without a current
+/// one becomes current, and removing the current tab picks the next enabled one, else the previous
+/// enabled one, else none. Enabling a tab picks nothing either: a bar left without a current tab stays so
+/// until the user or setCurrent selects one. A context click on a disabled tab opens the bar's context
+/// menu, as on any tab. Disabling a tab while it is dragged ends the drag: it returns to its place
+/// with no tabMoved, and a drag-out is cancelled.
 ///
 /// Layout: tabs in order from the side where the layout starts (the left, or the right in a
 /// right-to-left layout), each at its measured width (padding, icon, text, a close button when
@@ -99,7 +112,8 @@ public:
     void insertTab(std::size_t index, TabInfo info);
     /// An out-of-range index is ignored.
     void removeTab(std::size_t index);
-    /// Replaces the TabInfo of tab `index`; an out-of-range index is ignored.
+    /// Replaces the TabInfo of tab `index`; an out-of-range index is ignored. The current tab stays
+    /// current. Disabling the tab of a running drag-out cancels that drag (its handlers run).
     void setTab(std::size_t index, TabInfo info);
     /// index must be < count().
     const TabInfo& tab(std::size_t index) const;
@@ -200,7 +214,7 @@ protected:
     /// Accessibility: a TabList named by its label, else "Tabs" (it is focusable). One part per
     /// tab, a Tab named by its text (description its tooltip), rowIndex its index, selectable,
     /// selected while current. Activate on a tab selects it as a click does (currentChanged when it
-    /// changed).
+    /// changed); a disabled tab offers none.
     void describeAccessibility(AccessInfo& out) const override;
     int accessibilityPartCount() const override;
     void describeAccessibilityPart(int index, AccessInfo& out) const override;
@@ -227,6 +241,7 @@ private:
     /// @cond WB_INTERNAL
     friend class detail::GestureArena;  // touchDragPending (the window's touch hold, Layer 4b D2)
     /// @endcond
+    friend class TabView;  // stepTab
     /// Whether a touch press of this pointer on a tab may still become a long-press drag (a
     /// reorder or a drag out): not yet past the slop. No side effect.
     bool touchDragPending(PointerType type, std::uint64_t id) const;
@@ -260,6 +275,11 @@ private:
     };
 
     std::size_t indexOfId(std::uint64_t id) const;
+    /// Whether that tab is there and enabled.
+    bool tabEnabled(std::uint64_t id) const;
+    /// The next enabled tab after the current one (`on` false: before it), round the end; itself when
+    /// it is the only one, none when all are disabled. With none current: the first enabled one.
+    std::optional<std::size_t> stepTab(bool on) const;
     /// A tab part's style ("tab" 0, "close" 1) for a state, cached per theme and generation.
     const Style& tabPartStyle(std::size_t part, WidgetStates state) const;
     /// A tab's measured width, clamped to [kMinTabWidth, kMaxTabWidth].
@@ -322,6 +342,7 @@ private:
     std::optional<std::size_t> current_;
     std::optional<std::size_t> insert_;
     std::optional<Press> press_;
+    std::uint64_t outTab_ = 0;  ///< the tab of a running drag-out (0: none)
     std::uint64_t nextId_ = 1;
     std::uint64_t tabsChange_ = 1;  ///< bumped when an index may name another tab
     float scroll_ = 0;
@@ -365,6 +386,11 @@ private:
 /// goes, the next tab (else the previous) becomes current, and currentChanged follows from
 /// afterLayout(); a page moved out is made visible again. A user reorder on the bar reorders the
 /// pages.
+///
+/// Disabled tabs (setPageInfo with TabInfo::enabled false, see TabBar): these keys and buttons pass over
+/// them. Without an enabled tab to go to, a view whose current page leaves shows no page (current() is
+/// nullopt); so does one whose pages were all added disabled. It stays so when a page is enabled again:
+/// call setCurrent then.
 ///
 /// Focus: when the current page changes while focus is inside the outgoing page, focus moves
 /// before that page hides: to the bar after a bar gesture (a click, its keys, its overflow menu),
@@ -472,6 +498,8 @@ private:
     void reorderPage(std::size_t from, std::size_t to);
     /// A user switch to page `index`: shows it, emits currentChanged. fromBar: a bar gesture.
     void userSwitch(std::size_t index, bool fromBar);
+    /// A user switch to the next enabled page (`on` false: the previous), round the end.
+    void step(bool on);
 
     /// The hidden, empty bar bar() returns once bar_ is gone (created then).
     TabBar& spareBar() const;

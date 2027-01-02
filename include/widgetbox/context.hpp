@@ -244,7 +244,7 @@ public:
     void setDpiScale(float s);
     /// Changes (to a value no other window of the Context has had) whenever every widget of the
     /// window must measure and arrange again: Context::setTheme, setUserScale, setFontProvider,
-    /// setLayoutDirection, setDpiScale, setWordBreaker, and a change of the provider's
+    /// setLayoutDirection, setDpiScale, setWordBreaker, setKeepKoreanWords, and a change of the provider's
     /// fontsGeneration() seen by Context::update. Widget::measureCached and arrangeCached miss when
     /// it differs from their entries'.
     std::uint64_t layoutEpoch() const { return layoutEpoch_; }
@@ -1905,6 +1905,17 @@ public:
     /// throws, the text is laid out as without it, and the exception leaves the update() whose layout
     /// asked, else the next call that rethrows a deferred error (see "Deferred-flush errors" below).
     void setWordBreaker(WordBreaker words);
+    /// Keeps Korean words whole in every text that wraps, editors included. Off by default: lines break
+    /// between any two Korean letters, as Unicode's rules say. On, a line breaks only where a space or a
+    /// sign allows it, never between two Korean letters or between one and a Latin letter or a digit,
+    /// so a particle stays with its word. A word longer than the line is still cut, and Chinese and
+    /// Japanese don't change. A change lays out every window again and requests a redraw; the same value
+    /// again does nothing. It stays through setFontProvider. Text that an app lays out with the font
+    /// provider itself has TextOptions::keepKoreanWords for it.
+    ///@{
+    void setKeepKoreanWords(bool on);
+    bool keepKoreanWords() const { return keepKoreanWords_; }
+    ///@}
     /// The shaped-text cache built-in widgets measure and shape through (with fonts()). It clears
     /// itself when the provider or its atlasGeneration(), fontsGeneration() or word breaker changes, and
     /// setFontProvider clears it. A custom widget may use it the same way.
@@ -2786,6 +2797,7 @@ private:
     std::uint64_t layoutWordsGeneration_ = 0;
     /// As given to setWordBreaker, for the next provider.
     WordBreaker wordBreaker_;
+    bool keepKoreanWords_ = false;
     /// Window layout epochs are drawn from here, so no two windows ever share one.
     std::uint64_t nextLayoutEpoch_ = 1;
     std::uint32_t nextId_ = 1;

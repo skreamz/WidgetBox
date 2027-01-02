@@ -47,6 +47,16 @@ public:
     // Highlights a row (the selection and the current row) and reveals it.
     void highlight(std::size_t row) { moveCurrent(row, false, false); }
 
+    // Which rows are disabled; empty: none. Before the model's reset binds the rows.
+    void setDisabledRows(std::vector<bool> rows) { disabledRows_ = std::move(rows); }
+    void setRowEnabled(std::size_t row, bool on) {
+        if (row >= disabledRows_.size()) disabledRows_.resize(row + 1);
+        disabledRows_[row] = !on;
+        if (ViewItem* item = itemAt(row)) item->setEnabled(on);
+        invalidatePaint();  // a row out of view: its accessibility description
+    }
+    bool rowEnabled(std::size_t row) const { return row >= disabledRows_.size() || !disabledRows_[row]; }
+
     bool handleEvent(const Event& e) override {
         auto* p = std::get_if<PointerEvent>(&e);
         if (!p || !press_ || press_->type != p->type || press_->id != p->pointerId) return ListView::handleEvent(e);
@@ -65,6 +75,26 @@ public:
 
 protected:
     bool rowsActive() const override { return true; }
+    void bindItem(ViewItem& item, std::size_t index) override {
+        item.setEnabled(rowEnabled(index));
+        ListView::bindItem(item, index);
+    }
+    void describeAccessibilityRow(std::size_t index, AccessInfo& out) const override {
+        ListView::describeAccessibilityRow(index, out);
+        if (rowEnabled(index)) return;
+        out.states.disabled = true;
+        out.states.focused = false;  // the view's current row stays behind when nothing is highlighted
+        out.actions = {};
+    }
+    bool performAccessibilityRowAction(std::size_t index, AccessAction action, const AccessArgs& args) override {
+        if (!rowEnabled(index)) return false;
+        if (action != AccessAction::Activate) return ListView::performAccessibilityRowAction(index, action, args);
+        // As a click; the view's own way would only emit activated.
+        ComboBox* const c = owner();
+        if (!enabled() || !c || c->readOnly()) return false;
+        c->chooseRow(index);  // last: user code
+        return true;
+    }
     bool handleItemPress(std::size_t index, const PointerEvent& e) override {
         if (e.type == PointerType::Touch) {  // a tap's release
             if (ComboBox* c = owner()) c->chooseRow(index);  // user code
@@ -86,14 +116,13 @@ private:
         return nullptr;
     }
     std::optional<Press> press_;
+    std::vector<bool> disabledRows_;
 };
 
 }  // namespace detail
 
 ComboBox::ComboBox(std::vector<std::string> items, std::string text)
-    : TextField(std::move(text)), items_(std::move(items)) {
-    baseline_ = this->text();
-}
+    : TextField(std::move(text)), items_(std::move(items)) {}
 
 // Runs inside Widget::teardown's dispatch scope, so the removal is deferred.
 ComboBox::~ComboBox() { dropList(); }
@@ -115,6 +144,7 @@ ComboBox& ComboBox::setItems(std::vector<std::string> items) {
     const std::optional<std::size_t> keep = highlighted();
     const std::optional<std::string> keepText = keep ? std::optional<std::string>(items_[*keep]) : std::nullopt;
     items_ = std::move(items);
+    disabled_.clear();
     if (!isOpen()) return *this;
     std::vector<std::size_t> rows = matches(filtered_);
     if (rows.empty()) {
@@ -129,6 +159,27 @@ ComboBox& ComboBox::setItems(std::vector<std::string> items) {
                 break;
             }
     return *this;
+}
+
+ComboBox& ComboBox::setItemEnabled(std::size_t index, bool on) {
+    if (index >= items_.size() || itemEnabled(index) == on) return *this;
+    if (disabled_.empty()) disabled_.resize(items_.size());
+    disabled_[index] = !on;
+    detail::ComboList* const l = isOpen() ? list() : nullptr;
+    const auto at = std::find(shown_.begin(), shown_.end(), index);
+    if (!l || at == shown_.end()) return *this;
+    const auto row = static_cast<std::size_t>(at - shown_.begin());
+    const bool lit = highlightedRow() == row;
+    l->setRowEnabled(row, on);
+    if (!on && lit) {
+        l->clearSelection();
+        highlightNear(row);
+    }
+    return *this;
+}
+
+bool ComboBox::itemEnabled(std::size_t index) const {
+    return index < items_.size() && (index >= disabled_.size() || !disabled_[index]);
 }
 
 ComboBox& ComboBox::setFilter(ComboFilter f) {
@@ -148,6 +199,12 @@ std::optional<std::size_t> ComboBox::currentIndex() const {
     return std::nullopt;
 }
 
+bool ComboBox::namesEnabledItem() const {
+    for (std::size_t i = 0; i < items_.size(); ++i)
+        if (items_[i] == text() && itemEnabled(i)) return true;
+    return false;
+}
+
 ComboBox& ComboBox::setCurrentIndex(std::optional<std::size_t> index) {
     const bool valid = index && *index < items_.size();
     return setText(valid ? items_[*index] : std::string());
@@ -155,7 +212,6 @@ ComboBox& ComboBox::setCurrentIndex(std::optional<std::size_t> index) {
 
 ComboBox& ComboBox::setText(std::string text) {
     TextField::setText(std::move(text));
-    baseline_ = this->text();
     if (isOpen() && filtered_) refilter();
     return *this;
 }
@@ -181,6 +237,18 @@ std::optional<std::size_t> ComboBox::highlighted() const {
 
 void ComboBox::highlightRow(std::size_t row) {
     if (detail::ComboList* l = list()) l->highlight(row);
+}
+
+std::optional<std::size_t> ComboBox::enabledRow(std::size_t from, bool down) const {
+    for (std::size_t r = from; r < shown_.size(); down ? ++r : --r)  // past 0 it wraps to a huge one
+        if (itemEnabled(shown_[r])) return r;
+    return std::nullopt;
+}
+
+void ComboBox::highlightNear(std::size_t row) {
+    std::optional<std::size_t> to = enabledRow(row, true);
+    if (!to) to = enabledRow(row, false);
+    if (to) highlightRow(*to);
 }
 
 std::vector<std::size_t> ComboBox::matches(bool filtered) const {
@@ -217,6 +285,10 @@ void ComboBox::showRows(std::vector<std::size_t> rows, bool filtered) {
     std::vector<std::string> texts;
     texts.reserve(rows.size());
     for (const std::size_t i : rows) texts.push_back(items_[i]);
+    std::vector<bool> off;
+    if (!disabled_.empty())
+        for (const std::size_t i : rows) off.push_back(!itemEnabled(i));
+    l->setDisabledRows(std::move(off));
     shown_ = std::move(rows);
     filtered_ = filtered;
     model_->setRows(std::move(texts));  // a reset: no highlight
@@ -229,7 +301,7 @@ void ComboBox::open() {
     const std::optional<std::size_t> current = currentIndex();
     showRows(matches(false), false);
     if (!isOpen()) return;  // refused: the window or this ComboBox is being torn down
-    highlightRow(current.value_or(0));
+    highlightNear(current.value_or(0));
 }
 
 void ComboBox::close() {
@@ -250,50 +322,44 @@ void ComboBox::refilter() {
     showRows(std::move(rows), true);
 }
 
-void ComboBox::moveHighlight(int delta) {
+void ComboBox::moveHighlight(bool down) {
     if (shown_.empty()) return;
-    const auto last = static_cast<int>(shown_.size()) - 1;
     const std::optional<std::size_t> cur = highlightedRow();
-    const int target = !cur ? (delta > 0 ? 0 : last) : std::clamp(static_cast<int>(*cur) + delta, 0, last);
-    highlightRow(static_cast<std::size_t>(target));
+    const std::size_t none = down ? 0 : shown_.size() - 1;
+    std::optional<std::size_t> to = enabledRow(!cur ? none : down ? *cur + 1 : *cur - 1, down);
+    if (!to) to = cur;  // at the end: shows the row again when it was scrolled away
+    if (to) highlightRow(*to);
 }
 
 void ComboBox::chooseRow(std::size_t row) {
     if (row >= shown_.size() || readOnly()) return;
     const std::size_t index = shown_[row];
-    if (index >= items_.size()) return;
+    if (!itemEnabled(index)) return;
     // Handlers below may remove this ComboBox: the removal waits for this scope.
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) {
         guard.emplace(*c);
         c->emitFeedback(UiFeedback::Activate, this);  // a user pick (setCurrentIndex emits nothing)
         // A handler may have changed the items or the shown rows.
-        if (row >= shown_.size() || shown_[row] != index || index >= items_.size() || readOnly()) return;
+        if (row >= shown_.size() || shown_[row] != index || !itemEnabled(index) || readOnly()) return;
     }
+    const EmitScope scope(*this, false);  // a commit of its own, also when a changed handler causes it
     TextField::setText(items_[index]);
-    baseline_ = text();
     // Read before itemChosen's handlers run: they may set another text.
-    const std::string chosen = baseline_;
+    const std::string chosen = text();
     close();
     itemChosen.emit(index);
     committed.emit(chosen);
 }
 
-void ComboBox::commitText() {
-    if (text() == baseline_) return;
-    if (readOnly()) {  // an entry typed before the field became read-only is dropped
-        TextField::setText(baseline_);
-        return;
-    }
-    if (!customText_ && !currentIndex()) {
-        TextField::setText(baseline_);
-        return;
-    }
+void ComboBox::internalCommitText() {
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
-    baseline_ = text();
-    const std::string now = baseline_;
-    committed.emit(now);
+    close();
+    if (text() == baseline_) return;
+    // Dropped: an entry typed before the field became read-only, and custom text that is refused.
+    if (readOnly() || (!customText_ && !namesEnabledItem())) TextField::setText(baseline_);
+    else emitCommitted();
 }
 
 // ---- Input ----
@@ -307,6 +373,9 @@ bool ComboBox::onArrow(Vec2 windowPoint) const {
 }
 
 bool ComboBox::handleEvent(const Event& e) {
+    // A host may send the event itself, and the handlers may remove this ComboBox.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
     if (auto* p = std::get_if<PointerEvent>(&e)) {
         const bool touch = p->type == PointerType::Touch;
         // The cursor is an arrow over the arrow part (mouse and pen hover).
@@ -346,6 +415,8 @@ bool ComboBox::handleEvent(const Event& e) {
     }
     const bool edits = std::holds_alternative<TextInputEvent>(e) || std::holds_alternative<KeyEvent>(e);
     if (!edits) return TextField::handleEvent(e);
+    // Enter edits nothing itself: another text is a handler's.
+    if (auto* k = std::get_if<KeyEvent>(&e); k && k->key == Key::Enter) return TextField::handleEvent(e);
     const std::string before = text();
     const bool used = TextField::handleEvent(e);
     // A changed handler that removed this ComboBox leaves it here until the dispatch ends; its
@@ -355,12 +426,7 @@ bool ComboBox::handleEvent(const Event& e) {
 }
 
 void ComboBox::internalCommandEdited() {
-    if (hasFocus()) {
-        refilter();  // as typing does
-        return;
-    }
-    blurOwed_ = true;
-    requestAfterLayout();
+    if (hasFocus()) refilter();  // as typing does
 }
 
 PlatformBackend::Cursor ComboBox::cursor() const {
@@ -388,7 +454,7 @@ bool ComboBox::handleKey(const KeyEvent& k) {
             open();
             return isOpen();
         }
-        moveHighlight(1);
+        moveHighlight(true);
         return true;
     case Key::Up:
         if (alt) {
@@ -397,7 +463,7 @@ bool ComboBox::handleKey(const KeyEvent& k) {
             return true;
         }
         if (!plain || !isOpen()) return false;
-        moveHighlight(-1);
+        moveHighlight(false);
         return true;
     case Key::Enter: {
         if (k.repeat) return false;
@@ -405,9 +471,7 @@ bool ComboBox::handleKey(const KeyEvent& k) {
             chooseRow(*row);
             return true;
         }
-        close();
-        commitText();
-        return false;  // TextField emits submitted with the text now shown
+        return false;  // TextField commits the text (internalCommitText), then emits submitted
     }
     default: return false;
     }
@@ -415,23 +479,7 @@ bool ComboBox::handleKey(const KeyEvent& k) {
 
 void ComboBox::focusChanged(bool gained) {
     TextField::focusChanged(gained);
-    if (!gained) {  // no user code here: the close and the commit run in afterLayout()
-        blurOwed_ = true;
-        requestAfterLayout();
-    } else {
-        blurOwed_ = false;
-    }
-}
-
-void ComboBox::afterLayout() {
-    TextField::afterLayout();
-    if (!blurOwed_ || (!hasFocus() && internalFocusHeld())) return;  // in its menu: the list stays too
-    blurOwed_ = false;
-    if (hasFocus()) return;
-    std::optional<Context::DispatchGuard> guard;
-    if (Context* c = context()) guard.emplace(*c);
-    close();
-    commitText();
+    if (!gained) oweCommit();  // also without an edit: it closes the list
 }
 
 // moveTo closed the list before the move, so the popup moves closed.
@@ -481,13 +529,6 @@ bool ComboBox::performAccessibilityAction(AccessAction action, const AccessArgs&
         if (!isOpen()) return false;
         close();
         return true;
-    case AccessAction::SetText: {
-        if (!TextField::performAccessibilityAction(action, args)) return false;
-        // As Enter with no highlight: the list closes and the text is committed.
-        close();
-        commitText();
-        return true;
-    }
     default: return TextField::performAccessibilityAction(action, args);
     }
 }

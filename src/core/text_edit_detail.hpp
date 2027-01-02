@@ -522,6 +522,14 @@ struct TextEdit::Impl {
     int indentWidth = 4;
     bool tabMovesFocus = false;
     std::size_t lineLimit = 0;
+    // The phone keyboard's options (TextEdit::textInputOptions), and whether the app set the two
+    // that a CodeEditor changes.
+    TextInputOptions keyboard;
+    bool autocorrectSet = false;
+    bool capitalizationSet = false;
+    bool enterSubmits = false;
+    // Enter submitted in the current event; submitted is emitted at its end.
+    bool submitPending = false;
     // An edit by input or a public edit call happened; edited is emitted at the end of it.
     bool editedPending = false;
     // The direction of the last plain stop deletion (-1 Backspace, 1 Delete, 0 none): a change
@@ -598,6 +606,7 @@ struct TextEdit::Impl {
     const FontProvider* keyProvider = nullptr;
     std::uint64_t keyFonts = 0;
     std::uint64_t keyWords = 0;  // its wordBreakerGeneration()
+    bool keyKorean = false;      // Context::keepKoreanWords()
     std::string keyFamily;
     int keyWeight = 400;
     bool keyItalic = false;
@@ -917,8 +926,8 @@ struct TextEdit::Impl {
     bool selectionHooks();
     // Runs f as an input event of the editor (a public edit command, a find-bar or context-menu
     // action). The outermost one ends it: the edited hooks; with `signalSelection`, when the
-    // selections changed, the selectionChanged hooks and signal; then edited. A nested one leaves
-    // that to the outer event.
+    // selections changed, the selectionChanged hooks and signal; then edited, then submitted (an Enter
+    // that submits). A nested one leaves that to the outer event.
     template <class F>
     void runEvent(bool signalSelection, F&& f);
     // Typed text (cleaned): the textInput hooks, then typing at every selection; `commit` makes
@@ -1699,11 +1708,13 @@ void TextEdit::Impl::runEvent(bool signalSelection, F&& f) {
             }
         }
     }
+    const bool submits = std::exchange(submitPending, false);
     if (selectionMoved) {
         self.selectionChanged.emit();
         if (token.expired()) return;
     }
     flushEdited();
+    if (submits && !token.expired()) self.submitted.emit();
 }
 
 }  // namespace wb

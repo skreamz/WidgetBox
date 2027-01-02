@@ -245,8 +245,9 @@ GutterMarker.error { color: $danger }
 GutterMarker.warning { color: $warning }
 GutterMarker.info { color: $primary }
 GutterMarker.breakpoint { color: $danger }
-// The prefix label, 6 from the value, and the value's fraction under the text.
+// The prefix and the suffix, 6 from the value, and the value's fraction under the text.
 NumberField::prefix { color: $text-muted; padding: 0 6 0 0 }
+NumberField::suffix { color: $text-muted; padding: 0 0 0 6 }
 NumberField::fill { background: alpha($primary, 20%) }
 // ComboBox's arrow, and its list on the popup's card (the popup draws the background).
 ComboBox::arrow { color: $text-muted }
@@ -267,6 +268,7 @@ DropdownItem { background: transparent; radius: $radius-sm; padding: $item-pad-y
 DropdownItem:hover { background: alpha($primary, 20%) }
 DropdownItem:focus { background: alpha($primary, 20%) }
 DropdownItem:checked { color: $primary }
+DropdownItem:disabled { color: $text-muted }
 Tooltip {
   background: $surface-raised; color: $text; border-color: $border; border-width: 1;
   radius: $radius-sm; padding: 4 $item-pad-x; shadow: $elevation-2; font-size: 12;
@@ -366,16 +368,19 @@ ListRow { background: transparent; color: $text; padding: $item-pad-y $item-pad-
 ListRow:hover { background: alpha($primary, 20%) }
 ListRow:checked { background: alpha($primary, 40%) }
 ListRow.inactive:checked { background: alpha($text-muted, 20%) }
+ListRow:disabled { color: $text-muted }
 TreeView { background: $surface; focus-ring: none }
 TreeRow { background: transparent; color: $text; padding: $item-pad-y $item-pad-x; focus-ring: 1 -1 $focus-ring }
 TreeRow:hover { background: alpha($primary, 20%) }
 TreeRow:checked { background: alpha($primary, 40%) }
 TreeRow.inactive:checked { background: alpha($text-muted, 20%) }
+TreeRow:disabled { color: $text-muted }
 TableBody { background: $surface; focus-ring: none }
 TableRow { background: transparent; color: $text; padding: $item-pad-y $item-pad-x; focus-ring: 1 -1 $focus-ring }
 TableRow:hover { background: alpha($primary, 20%) }
 TableRow:checked { background: alpha($primary, 40%) }
 TableRow.inactive:checked { background: alpha($text-muted, 20%) }
+TableRow:disabled { color: $text-muted }
 TreeRow::branch { color: $text-muted }
 TreeRow::branch:hover { color: $text }
 // Table headers: a bottom line under the sections, each with a 1-unit right separator; the
@@ -394,6 +399,7 @@ GridCell { background: transparent; color: $text; radius: $radius-md; padding: 6
 GridCell:hover { background: alpha($primary, 20%) }
 GridCell:checked { background: alpha($primary, 40%) }
 GridCell.inactive:checked { background: alpha($text-muted, 20%) }
+GridCell:disabled { color: $text-muted }
 // Drag and drop: the preview follows the pointer on a raised card; muted while nothing accepts
 // the drag.
 DragPreview {
@@ -416,10 +422,13 @@ TabBar::tab { color: $text-muted; radius: $radius-sm; padding: $item-pad-y $item
 TabBar::tab:hover { background: alpha($primary, 20%); color: $text }
 TabBar::tab:pressed { background: mix($press-tint, $press-amount) }
 TabBar::tab:checked { background: $surface; color: $text }
+// Half as strong as the other tabs, whose text is muted already.
+TabBar::tab:disabled { color: alpha($text-muted, 50%) }
 TabBar::indicator { background: $text-muted }
 TabBar.active::indicator { background: $primary }
 TabBar::close { color: $text-muted; radius: $radius-sm }
 TabBar::close:hover { background: alpha($primary, 20%); color: $text }
+TabBar::close:disabled { color: alpha($text-muted, 50%) }
 TabBar::overflow { color: $text-muted }
 TabBar::insert { background: $primary }
 TabView { background: $surface }

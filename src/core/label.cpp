@@ -56,6 +56,15 @@ struct Label::Rich {
     const Context* followed = nullptr;
     ScopedConnection familyConn;
 
+    // Multiplies every size of the built `runs`, prompts and images included.
+    void resize(float factor) {
+        for (std::size_t i = 0; i < runs.size(); ++i) {
+            runs[i].size *= factor;
+            runs[i].inlineBox = {runs[i].inlineBox.w * factor, runs[i].inlineBox.h * factor};
+            prompts[itemOfRun[i]].height *= factor;
+        }
+    }
+
     // With prompts, follows the label's Context's input family: a change relayouts (a prompt's
     // width can change) and repaints. A widget added to a window gets no hook, so the first
     // measure connects it, as ButtonPrompt does.
@@ -212,9 +221,10 @@ Size Label::measure(Size available) {
     Size t;
     if (rich_) {
         rich_->follow(*this);
-        const float scale = ctx->userScale() * (window() ? window()->dpiScale() : 1.0f);
+        const float scale = detail::textScaleOf(*this, *ctx);
         rich_->build(*this, scale);
-        const TextOptions o = detail::multiLineOptions(s, detail::styledOptions(s, opts));
+        const TextOptions o =
+            detail::wrappingOptions(*ctx, detail::multiLineOptions(s, detail::styledOptions(s, opts)));
         t = ctx->textCache().shapeRuns(ctx->fonts(), rich_->runs, scale, o)->size;
     } else {
         t = detail::measureText(*this, text_, detail::multiLineOptions(s, opts));
@@ -228,17 +238,24 @@ void Label::paintContent(Painter& p) {
     // An overflowing run clips to the bounds, not the content box. Fill draws like Start.
     const Align h = textAlign_ == Align::Fill ? Align::Start : textAlign_;
     if (!rich_) {
-        detail::paintText(p, *this, text_, content, textColor(), detail::multiLineOptions(style(), textOptions(content.w, true)),
-                          h, bounds());
+        const TextOptions o = detail::multiLineOptions(style(), textOptions(content.w, true));
+        const float size = fit_ ? detail::fittedSize(*fit_, *this, text_, o, {content.w, content.h}) : style().fontSize;
+        detail::paintTextAt(p, *this, size, text_, content, textColor(), o, h, bounds());
         return;
     }
     Context* ctx = context();
     if (!ctx) return;
     const Style& s = style();
-    TextOptions o = detail::multiLineOptions(s, detail::styledOptions(s, textOptions(content.w, true)));
+    TextOptions o = detail::wrappingOptions(
+        *ctx, detail::multiLineOptions(s, detail::styledOptions(s, textOptions(content.w, true))));
     o.align = detail::sided(h, detail::rtl(*this));  // a provider takes the screen's sides
     Rich& r = *rich_;
-    r.build(*this, p.scale());
+    // The size is found at the scale that measure() uses, so that a zoom (a render transform) doesn't change it.
+    const float scale = fit_ ? detail::textScaleOf(*this, *ctx) : p.scale();
+    r.build(*this, scale);
+    const float factor = fit_ ? detail::fittedFactor(*fit_, *this, r.runs, o, {content.w, content.h}) : 1.0f;
+    if (scale != p.scale()) r.build(*this, p.scale());
+    if (factor < 1) r.resize(factor);
     const std::shared_ptr<const GlyphRun> shaped = ctx->textCache().shapeRuns(ctx->fonts(), r.runs, p.scale(), o);
     const GlyphRun& run = *shaped;
     const detail::RichPlace place = detail::placeRich(*this, run, r.runs, o, content, bounds(), p.scale(), h, r.shifts);
@@ -262,6 +279,7 @@ void Label::paintContent(Painter& p) {
             const Rich::Prompt& pr = r.prompts[item];
             r.promptFont = s;
             r.promptFont.fontSize = pr.height / kIconHeightEm;
+            r.promptFont.letterSpacing *= factor;  // the box was measured with all of it, then scaled
             detail::paintPromptIcon(p, *this, r.promptFont, pr.shown, pr.keyText, box);
         } else if (std::holds_alternative<InlineImage>(r.text.items[item])) {
             // A texture name, resolved through the host's resolver (the lookup a skin's named

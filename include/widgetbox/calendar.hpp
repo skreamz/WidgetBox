@@ -251,6 +251,9 @@ private:
     int hoverCell_ = -1;
     /// The day pressed, not its cell: another first weekday or month moves the days under the pointer.
     std::optional<Date> pressed_;
+    /// The pointer of the last primary press.
+    PointerType pressType_ = PointerType::Mouse;
+    std::uint64_t pressId_ = 0;
     /// Set by a primary release: the cell it clicked (pressed and released on its day), or -1 for a
     /// release elsewhere. activate() reads and clears it; a Down, a key or an action clears it.
     std::optional<int> click_;

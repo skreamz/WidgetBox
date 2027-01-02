@@ -114,11 +114,12 @@ enum class Align { Start, Center, End, Fill };
 /// (Context::setLayoutDirection, Widget::setLayoutDirection, languageDirection).
 enum class LayoutDirection : std::uint8_t { LeftToRight, RightToLeft };
 
-/// Where a Row, Column or Panel places its children along its own direction when they leave
-/// space over (setMainAlign). Center floors where the group starts to a whole layout unit (never
-/// before the leading edge), the children following at the exact spacing; SpaceBetween floors the
-/// children between the first and the last. What stands at an edge (the first child of Start and
-/// SpaceBetween, the last of End and SpaceBetween) stands exactly there, on a fraction too.
+/// Where a Row, Column or Panel, or each line of a WrapRow, places its children along its own
+/// direction when they leave space over (setMainAlign). Center floors where the group starts to a
+/// whole layout unit (never before the leading edge), the children following at the exact spacing;
+/// SpaceBetween floors the children between the first and the last. What stands at an edge (the
+/// first child of Start and SpaceBetween, the last of End and SpaceBetween) stands exactly there,
+/// on a fraction too.
 enum class MainAlign : std::uint8_t {
     /// Packed at the leading edge, the spare space after them. The default.
     Start,
@@ -205,20 +206,21 @@ struct LayoutParams {
     /// Width over height; 0 (the default), a negative or a non-finite value means none. Measure
     /// reports a size with this ratio: the preferred axis set gives the other, else the measured
     /// width gives the height, shrunk with the ratio kept when it overflows the available size.
-    /// In a Row, Column, Grid, FlowGrid or Canvas the widget gets the largest box with this ratio
-    /// inside the room the layout gives it, then clamped to minSize and maxSize (a minimum wins
-    /// over the ratio). Across a Row or Column it is placed by crossAlign and along it centred; in
-    /// a Grid or FlowGrid cell or a Canvas child's anchored rect crossAlign places it on both
-    /// axes. Align::Fill counts as Center.
+    /// In a Row, WrapRow, Column, Grid, FlowGrid or Canvas the widget gets the largest box with this
+    /// ratio inside the room the layout gives it, then clamped to minSize and maxSize (a minimum
+    /// wins over the ratio). Across a Row, a WrapRow's line or a Column it is placed by crossAlign
+    /// and along it centred; in a Grid or FlowGrid cell or a Canvas child's anchored rect crossAlign
+    /// places it on both axes. Align::Fill counts as Center.
     float aspectRatio = 0.f;
-    /// On: in a Row, Column or Grid the widget never shrinks below its min-content size on the
+    /// On: in a Row, WrapRow, Column or Grid the widget never shrinks below its min-content size on the
     /// layout's main axis (a Grid: across its stretch columns and down its stretch rows), what it
-    /// measures with zero room on that axis: a wrapping Label's widest word (or other unbreakable
-    /// piece), other widgets their natural size. In a FlowGrid its columns are at least as wide as its
-    /// min-content width needs (a span-n child's divided across its n columns and their gaps), so fewer
-    /// columns fit. maxSize still caps it and a larger minSize wins. When every child is at its floor
-    /// (in a FlowGrid: when even one column is too narrow) the rest overflows and is clipped, as
-    /// without it. Default off: children shrink in proportion to their natural size, text included.
+    /// measures with zero room on that axis: the widest word (or other unbreakable piece) of a wrapping
+    /// Label, Checkbox, Radio or Switch, a WrapRow's widest child, other widgets their natural size. In
+    /// a FlowGrid its columns are at least as wide as its min-content width needs (a span-n child's
+    /// divided across its n columns and their gaps), so fewer columns fit. maxSize still caps it and a
+    /// larger minSize wins. When every child is at its floor (in a FlowGrid: when even one column is
+    /// too narrow) the rest overflows and is clipped, as without it. Default off: children shrink in
+    /// proportion to their natural size, text included.
     bool minContent = false;
 };
 
@@ -485,7 +487,7 @@ public:
     ///@}
 
     /// Hit-testing skips a widget that is not hit-test visible, but still tests its children.
-    /// Row, Column, Grid, FlowGrid and Canvas start not hit-test visible; other widgets start
+    /// Row, Column, Grid, FlowGrid, WrapRow and Canvas start not hit-test visible; other widgets start
     /// visible. A change re-hit-tests the hover after the next layout; the same value is a no-op.
     ///@{
     void setHitTestVisible(bool v);
@@ -1445,9 +1447,11 @@ protected:
     /// Called when the window drops a live pointer capture this widget holds because it (or an
     /// ancestor) was hidden, disabled, moved to another window or is being removed, or because
     /// Window::pushModal left it outside the new modal region: the pointer's rest of the gesture
-    /// (its Moves, its release) is ignored, and no Cancel is delivered. holdsCapture() is already
-    /// false for it. It must run no user code and must not throw (it runs inside setVisible,
-    /// setEnabled, moveTo and pushModal); a widget that owes a signal requests afterLayout().
+    /// (its Moves, its release) is ignored, and no Cancel is delivered. Also when the same button
+    /// of that pointer goes down again and its release never came; this widget may then get that
+    /// Down next, before any afterLayout(). holdsCapture() is already false for it. It must run no
+    /// user code and must not throw (it runs inside setVisible, setEnabled, moveTo and pushModal);
+    /// a widget that owes a signal requests afterLayout().
     virtual void captureDropped(PointerType /*type*/, std::uint64_t /*pointerId*/) {}
     /// Whether a live pointer capture of this widget's window is held by this widget or a
     /// descendant. O(captures * depth). Runs no user code.
@@ -1656,6 +1660,7 @@ private:
     friend class Switch;                 // and setStateFlagUndrawn, beginTime
     friend class ScrollArea;             // hasTickHandler, takeRest and dueOf
     friend class ProgressBar;            // drawn
+    friend class Slider;                 // drawn
     friend class Image;                  // drawn and invalidateUndrawnLayout
     friend class TransientLayer;         // takeRest and dueOf
     /// @cond WB_INTERNAL

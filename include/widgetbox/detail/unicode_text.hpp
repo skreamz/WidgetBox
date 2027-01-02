@@ -62,8 +62,8 @@ std::vector<BidiRun> visualRuns(const BidiParagraph& p, std::string_view paragra
 
 /// What lineBreaks remembers of the line before a byte: a value to keep and compare, with fields for
 /// lineBreaks alone. A fresh one stands at a line's start. Two equal states followed by the same text give the
-/// same breaks, wherever they are in a line. For a run that a WordBreaker splits, the state holds
-/// the bytes of the run so far as their number and a 32-bit hash.
+/// same breaks, wherever they are in a line, when lineBreaks is given the same settings. For a run that a
+/// WordBreaker splits, the state holds the bytes of the run so far as their number and a 32-bit hash.
 struct LineBreakState {
     std::uint8_t base = 0;        ///< the class of the last character that is no mark or space, plus 1
     std::uint16_t wordBytes = 0;  ///< with a WordBreaker: bytes since the start of the run given to it
@@ -99,8 +99,11 @@ inline constexpr std::size_t kMaxWordBytes = 2048;
 /// empty) they may break between characters, but not before a vowel sign or a tone mark. A run over
 /// kMaxWordBytes comes in parts, with no break between two parts. `words` may be called again
 /// for a run that `from` or `to` cuts. When it throws, `state` and `out` are as before the call.
+///
+/// With `keepKoreanWords` the Korean letters break as Latin ones do (TextOptions::keepKoreanWords). The state
+/// does not hold it: one left by a call with another value is of no use.
 void lineBreaks(std::string_view text, std::size_t from, std::size_t to, LineBreakState& state,
-                const WordBreaker* words, std::vector<std::uint32_t>& out);
+                const WordBreaker* words, std::vector<std::uint32_t>& out, bool keepKoreanWords = false);
 
 /// The end of the character (extended grapheme cluster) that starts at byte `from`, or text.size().
 /// Reads no further than the code point after it. `from` is taken as a character's start.

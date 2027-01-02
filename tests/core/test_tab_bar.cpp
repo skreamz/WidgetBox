@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -1023,4 +1025,393 @@ TEST_CASE("a focused bare TabBar takes shoulders like arrows") {
     shoulder(ctx, win, wb::GamepadButton::RightShoulder);
     CHECK(bar.current() == std::optional<std::size_t>{0});
     CHECK(fired == std::vector<std::optional<std::size_t>>{2, 0});
+}
+
+// ---- Disabled tabs ----
+
+namespace {
+// Four tabs, a to d, with those in `off` disabled.
+void fourTabs(Fixture& f, std::vector<std::size_t> off, bool closable = false) {
+    for (std::size_t i = 0; i < 4; ++i)
+        f.bar.addTab({.text = std::string(1, static_cast<char>('a' + i)), .closable = closable});
+    f.ctx.update(0);
+    for (const std::size_t i : off) {
+        wb::TabInfo info = f.bar.tab(i);
+        info.enabled = false;
+        f.bar.setTab(i, info);
+    }
+    f.ctx.update(0);
+}
+void setTabEnabled(wb::TabBar& bar, std::size_t i, bool on) {
+    wb::TabInfo info = bar.tab(i);
+    info.enabled = on;
+    bar.setTab(i, info);
+}
+std::string order(const wb::TabBar& bar) {
+    std::string out;
+    for (std::size_t i = 0; i < bar.count(); ++i) out += bar.tab(i).text;
+    return out;
+}
+using Current = std::optional<std::size_t>;
+}  // namespace
+
+TEST_CASE("a disabled tab is not selected, closed or reported by a double click") {
+    Fixture f;
+    fourTabs(f, {1}, true);
+    const wb::Rect r = f.bar.tabRect(1);
+    click(f.ctx, f.win, {r.x + 6, r.y + r.h * 0.5f});
+    click(f.ctx, f.win, {r.x + 6, r.y + r.h * 0.5f});  // a double click
+    f.ctx.update(1);
+    click(f.ctx, f.win, centre(r), 1);  // the middle button
+    const wb::Style s = f.ctx.theme().resolve("TabBar", "", {}, "tab");
+    click(f.ctx, f.win, {r.x + r.w - s.padding.right - 8, r.y + r.h * 0.5f});  // the close button
+    down(f.ctx, f.win, centre(r), 0, PointerType::Touch, 7);
+    up(f.ctx, f.win, centre(r), 0, PointerType::Touch, 7);
+    CHECK(f.bar.current() == Current{0});
+    CHECK(f.changed.empty());
+    CHECK(f.closes.empty());
+    CHECK(f.doubles.empty());
+    // App code may select it; the keys do not close it then.
+    f.bar.setCurrent(1);
+    CHECK(f.bar.current() == Current{1});
+    f.bar.focus();
+    key(f.ctx, f.win, wb::Key::Delete);
+    key(f.ctx, f.win, wb::Key::W, {.ctrl = true});
+    CHECK(f.closes.empty());
+    setTabEnabled(f.bar, 1, true);
+    key(f.ctx, f.win, wb::Key::Delete);
+    CHECK(f.closes == std::vector<std::size_t>{1});
+}
+
+TEST_CASE("arrows, Home, End and the shoulders pass over disabled tabs") {
+    Fixture f;
+    fourTabs(f, {0, 2, 3});
+    f.bar.addTab({.text = "e"});
+    f.bar.addTab({.text = "f", .enabled = false});
+    f.ctx.update(0);
+    f.bar.setCurrent(1);
+    f.bar.focus();
+    const auto now = [&] { return f.bar.current(); };
+    key(f.ctx, f.win, wb::Key::Right);
+    CHECK(now() == Current{4});
+    key(f.ctx, f.win, wb::Key::Right);  // round the end
+    CHECK(now() == Current{1});
+    key(f.ctx, f.win, wb::Key::Left);
+    CHECK(now() == Current{4});
+    key(f.ctx, f.win, wb::Key::Home);
+    CHECK(now() == Current{1});
+    key(f.ctx, f.win, wb::Key::End);
+    CHECK(now() == Current{4});
+    const auto pad = [&](wb::GamepadButton b) {
+        f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{b, true});
+        f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{b, false});
+        f.ctx.update(0);
+    };
+    pad(wb::GamepadButton::LeftShoulder);
+    CHECK(now() == Current{1});
+    pad(wb::GamepadButton::RightShoulder);
+    CHECK(now() == Current{4});
+}
+
+TEST_CASE("the current tab is disabled, arrows go on from it") {
+    Fixture f;
+    fourTabs(f, {});
+    f.bar.setCurrent(1);
+    setTabEnabled(f.bar, 1, false);
+    CHECK(f.bar.current() == Current{1});
+    CHECK(f.changed.empty());
+    f.bar.focus();
+    key(f.ctx, f.win, wb::Key::Right);
+    CHECK(f.bar.current() == Current{2});
+    f.bar.setCurrent(1);
+    key(f.ctx, f.win, wb::Key::Left);
+    CHECK(f.bar.current() == Current{0});
+}
+
+TEST_CASE("all entries disabled in a TabBar") {
+    Fixture f;
+    fourTabs(f, {0, 1, 2, 3}, true);
+    f.bar.focus();
+    for (const wb::Key k : {wb::Key::Left, wb::Key::Right, wb::Key::Home, wb::Key::End, wb::Key::Delete})
+        key(f.ctx, f.win, k);
+    for (std::size_t i = 0; i < 4; ++i) click(f.ctx, f.win, centre(f.bar.tabRect(i)));
+    CHECK(f.bar.hasFocus());
+    CHECK(f.bar.current() == Current{0});
+    CHECK(f.changed.empty());
+    CHECK(f.closes.empty());
+    f.bar.removeTab(0);
+    CHECK_FALSE(f.bar.current());
+    key(f.ctx, f.win, wb::Key::Right);
+    CHECK_FALSE(f.bar.current());
+    f.ctx.render();
+    setTabEnabled(f.bar, 1, true);
+    CHECK_FALSE(f.bar.current());  // the user, or the app, selects it
+    key(f.ctx, f.win, wb::Key::Right);
+    CHECK(f.bar.current() == Current{1});
+}
+
+TEST_CASE("removing the current tab picks the next enabled one, else the one before") {
+    for (const auto& [off, want] : {std::pair{std::vector<std::size_t>{}, 'c'}, std::pair{std::vector<std::size_t>{2}, 'd'},
+                                    std::pair{std::vector<std::size_t>{2, 3}, 'a'}}) {
+        Fixture f;
+        fourTabs(f, off);
+        f.bar.setCurrent(1);
+        f.bar.removeTab(1);
+        REQUIRE(f.bar.current());
+        CHECK(f.bar.tab(*f.bar.current()).text == std::string(1, want));
+        CHECK(f.changed.empty());
+    }
+}
+
+TEST_CASE("a disabled tab added to an empty bar is not made current, the first enabled one is") {
+    Fixture f;
+    f.bar.addTab({.text = "a", .enabled = false});
+    CHECK_FALSE(f.bar.current());
+    f.bar.addTab({.text = "b"});
+    CHECK(f.bar.current() == Current{1});
+    f.bar.addTab({.text = "c"});
+    CHECK(f.bar.current() == Current{1});
+}
+
+TEST_CASE("a disabled tab is not dragged, and others are moved past it") {
+    Fixture f;
+    fourTabs(f, {1});
+    f.bar.setDragOutEnabled(true);
+    f.bar.onDragStarting([&](std::size_t i, wb::DragData& data, wb::DragOptions&) {
+        f.drags.push_back(i);
+        data.setText("test/tab", "x");
+    });
+    const wb::Vec2 held = centre(f.bar.tabRect(1));
+    down(f.ctx, f.win, held);
+    move(f.ctx, f.win, {held.x + 100, held.y});
+    CHECK(f.bar.tabRect(1).contains(held));
+    move(f.ctx, f.win, {held.x + 100, held.y + 60});
+    up(f.ctx, f.win, {held.x + 100, held.y + 60});
+    // A finger held on it, then moved.
+    down(f.ctx, f.win, held, 0, PointerType::Touch, 7);
+    f.ctx.update(0.6);
+    move(f.ctx, f.win, {held.x + 100, held.y}, PointerType::Touch, 7);
+    up(f.ctx, f.win, {held.x + 100, held.y}, 0, PointerType::Touch, 7);
+    CHECK(f.drags.empty());
+    CHECK(f.moved.empty());
+    CHECK(order(f.bar) == "abcd");
+    const wb::Vec2 a = centre(f.bar.tabRect(0));
+    down(f.ctx, f.win, a);
+    move(f.ctx, f.win, centre(f.bar.tabRect(2)));
+    up(f.ctx, f.win, centre(f.bar.tabRect(2)));
+    REQUIRE(f.moved.size() == 1);
+    CHECK(order(f.bar) != "abcd");
+    CHECK(f.bar.tab(0).text == "b");
+    CHECK_FALSE(f.bar.tab(0).enabled);
+}
+
+TEST_CASE("a swipe that starts on a disabled tab scrolls the strip, also after a hold") {
+    for (const double hold : {0.0, 0.6}) {
+        Fixture f;
+        f.many();
+        setTabEnabled(f.bar, 2, false);
+        const wb::Vec2 p = centre(f.bar.tabRect(2));
+        down(f.ctx, f.win, p, 0, PointerType::Touch, 8);
+        f.ctx.update(hold);
+        move(f.ctx, f.win, {p.x - 40, p.y}, PointerType::Touch, 8);
+        CHECK(f.bar.scrollOffset() == doctest::Approx(40));
+        up(f.ctx, f.win, {p.x - 40, p.y}, 0, PointerType::Touch, 8);
+        CHECK(f.moved.empty());
+    }
+}
+
+TEST_CASE("a tab disabled during its own drag ends the drag without tabMoved") {
+    Fixture f;
+    fourTabs(f, {});
+    const wb::Vec2 a = centre(f.bar.tabRect(0)), c = centre(f.bar.tabRect(2));
+    const wb::Rect place = f.bar.tabRect(0);
+    down(f.ctx, f.win, a);
+    move(f.ctx, f.win, c);
+    REQUIRE(f.bar.tabRect(0).x > place.x);
+    setTabEnabled(f.bar, 0, false);
+    CHECK(f.bar.tabRect(0).x == doctest::Approx(place.x));
+    setTabEnabled(f.bar, 0, true);  // it does not go on
+    move(f.ctx, f.win, {c.x + 5, c.y});
+    up(f.ctx, f.win, {c.x + 5, c.y});
+    CHECK(f.moved.empty());
+    CHECK(order(f.bar) == "abcd");
+    // Another tab's state does not matter to a drag.
+    down(f.ctx, f.win, a);
+    move(f.ctx, f.win, c);
+    setTabEnabled(f.bar, 1, false);
+    up(f.ctx, f.win, c);
+    CHECK(f.moved.size() == 1);
+}
+
+TEST_CASE("a tab disabled while it is dragged out of its bar cancels that drag, and no other") {
+    Fixture f;
+    fourTabs(f, {});
+    f.bar.setDragOutEnabled(true);
+    std::vector<wb::DropAction> ends;
+    f.bar.onDragStarting([&](std::size_t, wb::DragData& data, wb::DragOptions& o) {
+        data.setText("test/tab", "x");
+        o.finished = [&](const wb::DragResult& r) { ends.push_back(r.action); };
+    });
+    const wb::Vec2 a = centre(f.bar.tabRect(0));
+    const wb::Vec2 out{a.x, a.y + 60};
+    down(f.ctx, f.win, a);
+    move(f.ctx, f.win, out);
+    REQUIRE(f.ctx.dragActive());
+    setTabEnabled(f.bar, 1, false);
+    CHECK(f.ctx.dragActive());
+    setTabEnabled(f.bar, 0, false);
+    CHECK_FALSE(f.ctx.dragActive());
+    CHECK(ends == std::vector<wb::DropAction>{wb::DropAction::Ignore});
+    up(f.ctx, f.win, out);
+    // A later drag of something else is not its.
+    setTabEnabled(f.bar, 0, true);
+    wb::DragData data;
+    data.setText("test/other", "y");
+    REQUIRE(f.ctx.startStickyDrag(f.col, std::move(data), {}));
+    setTabEnabled(f.bar, 0, false);
+    CHECK(f.ctx.dragActive());
+    f.ctx.cancelDrag();
+}
+
+TEST_CASE("the overflow menu's item of a disabled tab is disabled") {
+    Fixture f;
+    f.many();
+    setTabEnabled(f.bar, 3, false);
+    const wb::Rect strip = f.bar.stripRect(), b = f.bar.bounds();
+    click(f.ctx, f.win, {strip.x + strip.w + (b.w - strip.w) * 0.5f, b.y + b.h * 0.5f});
+    REQUIRE(f.bar.overflowMenu());
+    std::vector<wb::MenuItem*> items;
+    collect(*f.bar.overflowMenu(), items);
+    REQUIRE(items.size() == 30);
+    CHECK(items[3]->state().has(wb::WidgetState::Disabled));
+    CHECK_FALSE(items[4]->state().has(wb::WidgetState::Disabled));
+    // One disabled while the menu is open is not selected through it.
+    setTabEnabled(f.bar, 5, false);
+    items[5]->focus();
+    key(f.ctx, f.win, wb::Key::Enter);
+    CHECK(f.bar.current() == Current{0});
+    CHECK(f.changed.empty());
+}
+
+TEST_CASE("a disabled tab's tooltip still shows, and it is drawn with the Disabled state") {
+    Fixture f;
+    auto theme = std::make_shared<wb::Theme>(*wb::themes::dark());
+    constexpr wb::Color kOff{1, 2, 3, 255}, kHover{4, 5, 6, 255};
+    theme->rule({"TabBar", "", wb::WidgetState::Hovered, "tab"}, {.background = kHover});
+    theme->rule({"TabBar", "", wb::WidgetState::Disabled, "tab"}, {.background = kOff});
+    f.ctx.setTheme(theme);
+    f.bar.addTab({.text = "First"});
+    f.bar.addTab({.text = "Second", .tooltip = "why not", .enabled = false});
+    f.ctx.update(0);
+    move(f.ctx, f.win, centre(f.bar.tabRect(1)));
+    f.ctx.update(1);
+    f.ctx.update(0);
+    CHECK(shownTip(f.win) != nullptr);
+    const auto drawn = [&](wb::Color c) {
+        const auto& v = f.ctx.paintWindow(f.win).vertices;
+        return std::any_of(v.begin(), v.end(), [&](const auto& x) { return x.color == c.packABGR(); });
+    };
+    CHECK(drawn(kOff));
+    CHECK_FALSE(drawn(kHover));
+}
+
+TEST_CASE("a TabView without a current page shows none when a page is enabled again") {
+    Fixture f;
+    auto& view = f.win.root().add<wb::TabView>();
+    for (const char* name : {"a", "b"}) view.addPage<wb::Button>({.text = name}, name);
+    view.setPageInfo(1, {.text = "b", .enabled = false});
+    f.ctx.update(0);
+    view.page(0)->remove(wb::Transition::Immediate);
+    f.ctx.update(0);
+    CHECK_FALSE(view.current());
+    view.setPageInfo(0, {.text = "b"});
+    f.ctx.update(0);
+    CHECK_FALSE(view.current());
+    view.setCurrent(0);
+    CHECK(view.current() == Current{0});
+}
+
+TEST_CASE("a TabView's keys and shoulders pass over disabled pages") {
+    Fixture f;
+    auto& view = f.win.root().add<wb::TabView>();
+    for (const char* name : {"a", "b", "c"}) view.addPage<wb::Button>({.text = name}, name);
+    view.setPageInfo(1, {.text = "b", .enabled = false});
+    f.ctx.update(0);
+    std::vector<Current> changes;
+    view.onCurrentChanged([&](Current i) { changes.push_back(i); });
+    view.page(0)->focus();
+    const wb::Modifiers ctrl{.ctrl = true};
+    key(f.ctx, f.win, wb::Key::Tab, ctrl);
+    CHECK(view.current() == Current{2});
+    CHECK(view.page(2)->hasFocus());
+    key(f.ctx, f.win, wb::Key::PageUp, ctrl);
+    CHECK(view.current() == Current{0});
+    f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{wb::GamepadButton::RightShoulder, true});
+    f.ctx.queueEvent(f.win.id(), wb::GamepadEvent{wb::GamepadButton::RightShoulder, false});
+    f.ctx.update(0);
+    CHECK(view.current() == Current{2});
+    CHECK(changes.size() == 3);
+    view.setCurrent(1);  // app code may
+    CHECK(view.current() == Current{1});
+    // All the others off too: the keys find nothing, and a page that leaves has no successor.
+    view.setPageInfo(0, {.text = "a", .enabled = false});
+    view.setPageInfo(2, {.text = "c", .enabled = false});
+    CHECK(view.current() == Current{1});
+    view.page(1)->focus();
+    key(f.ctx, f.win, wb::Key::Tab, ctrl);
+    CHECK(view.current() == Current{1});
+    view.page(1)->remove();
+    f.ctx.update(0);
+    f.ctx.update(0);
+    CHECK_FALSE(view.current());
+    CHECK(changes.back() == std::nullopt);
+    CHECK_FALSE(view.page(0)->visible());
+    CHECK_FALSE(view.page(1)->visible());
+    view.setCurrent(1);
+    f.ctx.update(0);
+    CHECK(view.page(1)->visible());
+}
+
+TEST_CASE("a dragStarting handler that disables the tab stops a finger's drag too") {
+    for (const bool data : {true, false}) {
+        CAPTURE(data);
+        Fixture f;
+        fourTabs(f, {});
+        f.bar.setDragOutEnabled(true);
+        f.bar.onDragStarting([&](std::size_t i, wb::DragData& d, wb::DragOptions&) {
+            f.drags.push_back(i);
+            if (data) d.setText("test/tab", "x");
+            setTabEnabled(f.bar, i, false);
+        });
+        const wb::Vec2 p = centre(f.bar.tabRect(0)), to = centre(f.bar.tabRect(2));
+        const wb::Rect place = f.bar.tabRect(0);
+        down(f.ctx, f.win, p, 0, PointerType::Touch, 7);
+        f.ctx.update(0.6);
+        move(f.ctx, f.win, to, PointerType::Touch, 7);
+        CHECK(f.drags == std::vector<std::size_t>{0});
+        CHECK_FALSE(f.ctx.dragActive());
+        move(f.ctx, f.win, {to.x + 5, to.y}, PointerType::Touch, 7);
+        CHECK(f.bar.tabRect(0).x == doctest::Approx(place.x));
+        up(f.ctx, f.win, {to.x + 5, to.y}, 0, PointerType::Touch, 7);
+        CHECK(f.moved.empty());
+        CHECK(order(f.bar) == "abcd");
+        CHECK(f.drags.size() == 1);
+    }
+}
+
+TEST_CASE("a layout without a current tab leaves no scroll to one for later") {
+    Fixture f;
+    f.many();
+    for (std::size_t i = 0; i < 30; ++i) setTabEnabled(f.bar, i, false);
+    f.bar.removeTab(0);
+    f.ctx.update(0);
+    REQUIRE_FALSE(f.bar.current());
+    f.bar.setCurrent(0);
+    f.ctx.queueEvent(f.win.id(), wb::ScrollEvent{centre(f.bar.stripRect()), {0, -5}});
+    f.ctx.update(0);
+    const float at = f.bar.scrollOffset();
+    REQUIRE(at > wb::TabBar::kMinTabWidth);
+    setTabEnabled(f.bar, 3, true);  // lays the tabs out again
+    f.ctx.update(0);
+    CHECK(f.bar.scrollOffset() == doctest::Approx(at));
 }

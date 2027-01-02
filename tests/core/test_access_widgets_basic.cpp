@@ -3,7 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -487,6 +489,75 @@ TEST_CASE("Slider exposes role name value states and actions") {
     CHECK(changes[4] == doctest::Approx(5.1));
 }
 
+TEST_CASE("a screen reader's step on a Slider is one edit") {
+    Fixture f;
+    auto& s = f.col.add<wb::Slider>(0.f, 10.f, 9.f).setStep(1);
+    std::vector<std::string> log;
+    s.onEditBegun([&] { log.push_back("begin"); });
+    s.onChange([&](float) { log.push_back("changed"); });
+    s.onEditEnded([&](bool committed) { log.push_back(committed ? "end 1" : "end 0"); });
+    f.activate();
+    CHECK(f.act(s, AccessAction::Increment));
+    CHECK(log == std::vector<std::string>{"begin", "changed", "end 1"});
+    CHECK(f.act(s, AccessAction::Increment));  // at the maximum
+    CHECK(log.size() == 3);
+
+    // One that removes the slider.
+    s.onEditEnded([&](bool) { s.remove(); });
+    const auto id = idOf(s);
+    CHECK(f.act(s, AccessAction::Decrement));
+    CHECK(log.size() == 6);
+    CHECK(f.tree().node(id) == nullptr);
+}
+
+TEST_CASE("Slider setValueText gives the spoken value") {
+    Fixture f;
+    auto& s = f.col.add<wb::Slider>(0.f, 2.f, 1.f).setStep(1);
+    f.activate();
+    const auto spoken = [&] { return f.tree().node(idOf(s))->info.value; };
+    CHECK(spoken() == "1");
+    s.setValueText([](float v) { return std::string(v < 1 ? "Low" : v < 2 ? "Medium" : "High"); });
+    f.frame();
+    CHECK(spoken() == "Medium");
+    CHECK(f.tree().node(idOf(s))->info.range->now == 1);  // the number stays
+
+    // A new value brings its text, from the user and from the app.
+    f.ctx.update(1);  // value events are throttled: let setValueText's go out first
+    f.bridge.clear();
+    CHECK(f.act(s, AccessAction::Increment));
+    f.ctx.update(1);
+    CHECK(spoken() == "High");
+    CHECK(f.bridge.count(wb::AccessEvent::Kind::ValueChanged, idOf(s)) == 1);
+    s.setValue(0);
+    f.frame();
+    CHECK(spoken() == "Low");
+
+    s.setValueText(nullptr);
+    f.frame();
+    CHECK(spoken() == "0");
+}
+
+TEST_CASE("a throwing Slider setValueText leaves update and the tree recovers") {
+    Fixture f;
+    auto& s = f.col.add<wb::Slider>(0.f, 2.f, 1.f);
+    f.activate();
+    bool armed = true;
+    s.setValueText([&](float) {
+        if (armed) throw std::runtime_error("text");
+        return std::string("fine");
+    });
+    f.ctx.update(0);
+    CHECK_THROWS_WITH_AS(f.ctx.update(0), "text", std::runtime_error);
+    armed = false;
+    try {
+        f.frame();  // may bring the error of the update that threw
+    } catch (const std::runtime_error&) {
+    }
+    f.frame();
+    REQUIRE(f.inTree(s));
+    CHECK(f.tree().node(idOf(s))->info.value == "fine");
+}
+
 TEST_CASE("ProgressBar exposes role name value states and actions") {
     Fixture f;
     auto& p = f.col.add<wb::ProgressBar>();
@@ -662,6 +733,62 @@ TEST_CASE("TextField exposes role name value states and actions") {
     CHECK(t.text().empty());
 }
 
+TEST_CASE("a text field tells its max length") {
+    using K = wb::AccessEvent::Kind;
+    Fixture f;
+    auto& t = f.col.add<wb::TextField>("abc");
+    t.setLabel("Name");
+    CHECK(describe(t).maxLength == -1);
+    t.setMaxLength(12);
+    CHECK(describe(t).maxLength == 12);
+    CHECK(describe(t).description.empty());  // the bridges put it in words, not the core
+    t.setReadOnly(true);
+    CHECK(describe(t).maxLength == -1);
+    t.setReadOnly(false);
+    t.setPassword(true);
+    CHECK(describe(t).maxLength == 12);  // says nothing of the text
+    t.setPassword(false);
+    t.setMaxLength(std::numeric_limits<std::size_t>::max());
+    CHECK(describe(t).maxLength == std::numeric_limits<int>::max());
+    t.setMaxLength(0);
+    CHECK(describe(t).maxLength == -1);
+
+    // The fields made of it.
+    auto& n = f.col.add<wb::NumberField>();
+    n.setMaxLength(4);
+    CHECK(describe(n).maxLength == 4);
+    auto& c = f.col.add<wb::ComboBox>();
+    c.setMaxLength(8);
+    CHECK(describe(c).maxLength == 8);
+    c.setReadOnly(true);
+    CHECK(describe(c).maxLength == -1);
+
+    // A reused description keeps no old limit.
+    wb::AccessInfo reused;
+    n.describeAccessibilityInto(reused);
+    t.describeAccessibilityInto(reused);
+    CHECK(reused.maxLength == -1);
+
+    // In the tree: a change is told once, the same limit again is not.
+    f.activate();
+    REQUIRE(f.tree().node(idOf(t)) != nullptr);
+    CHECK(f.tree().node(idOf(t))->info.maxLength == -1);
+    CHECK(f.tree().dump(f.win.id()).find("maxLength=12") == std::string::npos);
+    t.setMaxLength(12);
+    f.frame();
+    CHECK(f.bridge.count(K::NodeChanged, idOf(t)) == 1);
+    CHECK(f.tree().node(idOf(t))->info.maxLength == 12);
+    CHECK(f.tree().dump(f.win.id()).find("TextField \"Name\" value=\"abc\" maxLength=12 [") != std::string::npos);
+    f.bridge.clear();
+    t.setMaxLength(12);
+    f.frame();
+    CHECK(f.bridge.count(K::NodeChanged) == 0);
+    t.setReadOnly(true);
+    f.frame();
+    CHECK(f.bridge.count(K::NodeChanged, idOf(t)) == 1);
+    CHECK(f.tree().node(idOf(t))->info.maxLength == -1);
+}
+
 TEST_CASE("a password field exposes no text") {
     Fixture f;
     auto& t = f.col.add<wb::TextField>("hunter2");
@@ -718,6 +845,34 @@ TEST_CASE("SetText on a TextField is one undo step") {
     f.key(wb::Key::Z, redo);
     f.key(wb::Key::Z, redo);
     CHECK(t.text() == "replaced");
+}
+
+TEST_CASE("SetText on a TextField commits, with and without the focus") {
+    Fixture f;
+    auto& t = f.col.add<wb::TextField>("abc");
+    std::vector<std::string> commits;
+    int submits = 0;
+    t.onCommit([&](const std::string& s) { commits.push_back(s); }).onSubmit([&](const std::string&) { ++submits; });
+    f.frame();
+    f.activate();
+    wb::AccessArgs set;
+    set.text = "one";
+    CHECK(f.act(t, AccessAction::SetText, set));
+    f.frame();
+    CHECK(commits == std::vector<std::string>{"one"});
+    CHECK(f.act(t, AccessAction::SetText, set));  // the same text
+    f.frame();
+    CHECK(commits.size() == 1);
+    t.focus();
+    set.text = "two";
+    CHECK(f.act(t, AccessAction::SetText, set));
+    f.frame();
+    CHECK(t.hasFocus());
+    CHECK(commits == std::vector<std::string>{"one", "two"});
+    f.win.clearFocus();
+    f.frame();
+    CHECK(commits.size() == 2);
+    CHECK(submits == 0);
 }
 
 TEST_CASE("NumberField exposes role name value states and actions") {
@@ -787,6 +942,49 @@ TEST_CASE("NumberField exposes role name value states and actions") {
     CHECK(n.value() == doctest::Approx(6));
     CHECK(n.text() == "6");
     CHECK(begun == 5);
+}
+
+TEST_CASE("a NumberField's description starts with its suffix") {
+    using K = wb::AccessEvent::Kind;
+    Fixture f;
+    auto& n = f.col.add<wb::NumberField>(2);
+    n.setLabel("Width");
+    f.activate();
+    CHECK(describe(n).description.empty());
+    n.setSuffix("px");
+    f.frame();
+    CHECK(f.bridge.count(K::NodeChanged, idOf(n)) == 1);
+    REQUIRE(f.tree().node(idOf(n)) != nullptr);
+    CHECK(f.tree().node(idOf(n))->info.description == "px");
+    n.setSuffix("kg");
+    f.frame();
+    CHECK(f.tree().node(idOf(n))->info.description == "kg");
+    n.setSuffix("");
+    f.frame();
+    CHECK(f.tree().node(idOf(n))->info.description.empty());
+    n.setSuffix("px");
+    CHECK(describe(n).name == "Width");
+    CHECK(describe(n).value == "2");  // the text that is edited
+    n.setTooltip("Of the frame");
+    CHECK(describe(n).description == "px. Of the frame");
+    n.setInvalidReason("Too wide");
+    CHECK(describe(n).description == "px. Too wide");
+    CHECK(describe(n).states.invalid);
+    n.setAccessibleDescription("Without the border");  // in place of the reason, as on every widget
+    CHECK(describe(n).description == "px. Without the border");
+    n.setAccessibleDescription("px");  // said once
+    CHECK(describe(n).description == "px");
+    n.setAccessibleDescription("");
+    n.setMixed(true);
+    CHECK(describe(n).description == "px. Too wide");
+    n.setSuffix("");
+    CHECK(describe(n).description == "Too wide");
+    n.setInvalidReason("");
+    CHECK(describe(n).description == "Of the frame");
+    // The max length is not in it: the platform bridges add that at the end.
+    n.setTooltip("").setSuffix("px").setMaxLength(4);
+    CHECK(describe(n).description == "px");
+    CHECK(describe(n).maxLength == 4);
 }
 
 TEST_CASE("ComboBox exposes role name value states and actions") {
@@ -941,4 +1139,21 @@ TEST_CASE("ScrollArea exposes role name value states and actions") {
     info = describe(small);
     CHECK_FALSE(info.actions.has(AccessAction::ScrollForward));
     CHECK_FALSE(info.actions.has(AccessAction::ScrollBackward));
+}
+
+TEST_CASE("SetText and Expand sent to a ComboBox before one update leave its list open") {
+    Fixture f;
+    auto& c = f.col.add<wb::ComboBox>(std::vector<std::string>{"Arial", "Courier"}, "Arial");
+    std::vector<std::string> commits;
+    c.onCommit([&](const std::string& t) { commits.push_back(t); });
+    f.frame();
+    f.activate();
+    wb::AccessArgs set;
+    set.text = "Courier";
+    REQUIRE(f.ctx.requestAccessibilityAction(idOf(c), AccessAction::SetText, set));
+    REQUIRE(f.ctx.requestAccessibilityAction(idOf(c), AccessAction::Expand));
+    f.frame();
+    f.frame();
+    CHECK(c.isOpen());
+    CHECK(commits == std::vector<std::string>{"Courier"});
 }

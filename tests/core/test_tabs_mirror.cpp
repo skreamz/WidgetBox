@@ -637,6 +637,27 @@ TEST_CASE("tabs mirror: in a TabView the shoulders go as they point and Ctrl+Tab
         }
 }
 
+TEST_CASE("tabs mirror: the arrows and the shoulders pass over a disabled tab the way they point") {
+    for (const LayoutDirection d : kBoth) {
+        CAPTURE(static_cast<int>(d));
+        Base f(d, {400, 300});
+        auto& bar = f.win.root().add<wb::TabBar>();
+        for (const char* name : {"a", "b", "c", "d"}) bar.addTab({.text = name});
+        bar.setTab(1, {.text = "b", .enabled = false});
+        f.ctx.update(0);
+        bar.focus();
+        const auto now = [&] { return bar.current().value_or(99); };
+        f.key(d == kRtl ? Key::Left : Key::Right);
+        CHECK(now() == 2);
+        f.key(d == kRtl ? Key::Right : Key::Left);
+        CHECK(now() == 0);
+        f.pad(d == kRtl ? GamepadButton::LeftShoulder : GamepadButton::RightShoulder);
+        CHECK(now() == 2);
+        f.pad(d == kRtl ? GamepadButton::RightShoulder : GamepadButton::LeftShoulder);
+        CHECK(now() == 0);
+    }
+}
+
 // --- dragging a tab ---
 
 TEST_CASE("tabs mirror: dragging a tab opens the gap where the pointer is") {

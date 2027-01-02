@@ -1010,6 +1010,108 @@ TEST_CASE("text field mirror: a number field's prefix, fill and number") {
     }
 }
 
+TEST_CASE("text field mirror: a number field's suffix") {
+    constexpr wb::Color kSuffixInk{7, 143, 88, 255};
+    for (const LayoutDirection d : kBoth) {
+        for (const bool prefixed : {false, true}) {
+            CAPTURE(static_cast<int>(d));
+            CAPTURE(prefixed);
+            Rig f(d);
+            auto& nf = f.put<wb::NumberField>(180, -25.0);
+            nf.setSuffix("kg").setPrefix(prefixed ? "X" : "").setRange(-100, 200);
+            nf.setStylePatch(wb::StylePatch{.padding = wb::Insets{12, 6, 8, 6}});
+            nf.setStylePatch("suffix", {}, wb::StylePatch{.foreground = kSuffixInk, .fontSize = 10.f});
+            f.ctx.update(0);
+            f.tf = &nf;
+            const Rect b = nf.bounds();
+            const float before = prefixed ? kCell + 6.f : 0.f;
+            // 8 of padding at the end, and the built-in 6 between the number and the two letters.
+            const float at = d == kRtl ? b.x + 8 : b.x + b.w - 8 - 2 * kCell;
+            const auto inPlace = [&] {
+                const auto suffix = f.glyphs(kSuffixInk);
+                REQUIRE(suffix.size() == 2);
+                CHECK(suffix.at(0).lo == Approx(at));
+                CHECK(suffix.at(1).hi == Approx(at + 2 * kCell));
+                CHECK(f.glyphs(kPrefixInk).size() == (prefixed ? 1u : 0u));
+            };
+            inPlace();
+            CHECK(f.box().w == Approx(180 - 12 - 8 - 2 * kCell - 6 - before));
+            CHECK(f.box().x == Approx(d == kRtl ? b.x + 8 + 2 * kCell + 6 : b.x + 12 + before));
+            const auto fill = f.filled(nf.theme().resolve("NumberField", "", {}, "fill").background);
+            REQUIRE(fill.size() == 1);
+            CHECK(fill[0].w == Approx(f.box().w / 4));
+            CHECK(fill[0].x == Approx(d == kRtl ? f.box().x + f.box().w * 0.75f : f.box().x));
+            // Mixed, typed in and emptied, it stays.
+            nf.setMixed(true);
+            f.ctx.update(0);
+            inPlace();
+            nf.setValue(5);
+            nf.focus();
+            nf.selectAll();
+            f.type("12");
+            inPlace();
+            nf.selectAll();
+            f.key(Key::Backspace);
+            CHECK(nf.text().empty());
+            inPlace();
+            f.type("5");
+            // A hold on it is not the text's.
+            nf.setSelection(0, 0);
+            f.ctx.update(1);
+            f.send(PointerAction::Down, {at + 4, b.center().y}, PointerType::Touch);
+            f.ctx.update(0.6);
+            f.send(PointerAction::Up, {at + 4, b.center().y}, PointerType::Touch);
+            CHECK(nf.selectedText().empty());
+            CHECK_FALSE(f.bar());
+        }
+    }
+}
+
+TEST_CASE("text field mirror: a number field too narrow for its prefix or suffix cuts it at its bounds") {
+    constexpr wb::Color kAffixInk{7, 143, 88, 255};
+    for (const LayoutDirection d : kBoth) {
+        for (const bool atEnd : {false, true}) {
+            CAPTURE(static_cast<int>(d));
+            CAPTURE(atEnd);
+            Rig f(d);
+            auto& nf = f.put<wb::NumberField>(30, 5.0);
+            if (atEnd) nf.setSuffix("abcdef");
+            else nf.setPrefix("abcdef");
+            nf.setStylePatch(wb::StylePatch{.padding = wb::Insets{8, 6, 8, 6}});
+            nf.setStylePatch(atEnd ? "suffix" : "prefix", {}, wb::StylePatch{.foreground = kAffixInk, .fontSize = 10.f});
+            f.ctx.update(0);
+            // The clips of the commands that draw it.
+            const auto clips = [&] {
+                std::vector<Rect> out;
+                const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+                for (const auto& cmd : dl.commands)
+                    for (std::uint32_t i = 0; i < cmd.indexCount; ++i)
+                        if (dl.vertices[dl.indices[cmd.indexOffset + i]].color == kAffixInk.packABGR()) {
+                            out.push_back(cmd.clip);
+                            break;
+                        }
+                return out;
+            };
+            const Rect b = nf.bounds();
+            REQUIRE(b.w == 30);
+            const auto narrow = clips();
+            REQUIRE_FALSE(narrow.empty());
+            for (const Rect& c : narrow) {
+                CHECK(c.x >= b.x);
+                CHECK(c.x + c.w <= b.x + b.w);
+                CHECK(c.w > 0);
+            }
+            // In a field just wide enough nothing is clipped: 8, the six letters, 6, 8.
+            nf.layout().preferred.w = 8 + 6 * kCell + 6 + 8;
+            f.ctx.update(0);
+            const auto wide = clips();
+            REQUIRE(wide.size() == 1);
+            CHECK(wide[0].x == 0);
+            CHECK(wide[0].w == 500);
+        }
+    }
+}
+
 TEST_CASE("text field mirror: dragging a number's label to the right raises it") {
     for (const LayoutDirection d : kBoth) {
         CAPTURE(static_cast<int>(d));

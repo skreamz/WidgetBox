@@ -3,6 +3,7 @@
 // installed): the character filter, then the max length, then the validator.
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -22,6 +23,13 @@ struct GateEdit {
     std::size_t start = 0, end = 0;
     std::string text;
 };
+
+// A max length in clusters (0: no limit) as AccessInfo::maxLength has it.
+constexpr int accessMaxLength(std::size_t clusters) {
+    constexpr int most = std::numeric_limits<int>::max();
+    if (clusters == 0) return -1;
+    return clusters < static_cast<std::size_t>(most) ? static_cast<int>(clusters) : most;
+}
 
 enum class GateResult { Accepted, Trimmed, Refused };
 

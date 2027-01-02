@@ -468,7 +468,9 @@ TextEdit& TextEdit::setReadOnly(bool on) {
 bool TextEdit::readOnly() const { return impl_->readOnly; }
 
 TextEdit& TextEdit::setMaxLength(std::size_t clusters) {
+    if (clusters == impl_->maxLength) return *this;
     impl_->maxLength = clusters;
+    notifyAccessibilityChanged();  // nothing is drawn
     return *this;
 }
 
@@ -504,6 +506,59 @@ TextEdit& TextEdit::setTabMovesFocus(bool on) {
 }
 
 bool TextEdit::tabMovesFocus() const { return impl_->tabMovesFocus; }
+
+TextInputOptions TextEdit::textInputOptions() const { return impl_->keyboard; }
+
+TextEdit& TextEdit::setInputKind(TextInputKind kind) {
+    if (kind == TextInputKind::Password || kind == impl_->keyboard.kind) return *this;
+    impl_->keyboard.kind = kind;
+    refreshTextInput();
+    return *this;
+}
+
+TextInputKind TextEdit::inputKind() const { return impl_->keyboard.kind; }
+
+TextEdit& TextEdit::setCapitalization(Capitalization c) {
+    impl_->capitalizationSet = true;  // also when it is the one before: a CodeEditor keeps it
+    if (c == impl_->keyboard.capitalization) return *this;
+    impl_->keyboard.capitalization = c;
+    refreshTextInput();
+    return *this;
+}
+
+Capitalization TextEdit::capitalization() const { return impl_->keyboard.capitalization; }
+
+TextEdit& TextEdit::setAutocorrect(bool on) {
+    impl_->autocorrectSet = true;
+    if (on == impl_->keyboard.autocorrect) return *this;
+    impl_->keyboard.autocorrect = on;
+    refreshTextInput();
+    return *this;
+}
+
+bool TextEdit::autocorrect() const { return impl_->keyboard.autocorrect; }
+
+TextEdit& TextEdit::setReturnKey(ReturnKey key) {
+    if (key == impl_->keyboard.returnKey) return *this;
+    impl_->keyboard.returnKey = key;
+    refreshTextInput();
+    return *this;
+}
+
+ReturnKey TextEdit::returnKey() const { return impl_->keyboard.returnKey; }
+
+void TextEdit::useCodeKeyboard() {
+    if (!impl_->autocorrectSet) impl_->keyboard.autocorrect = false;
+    if (!impl_->capitalizationSet) impl_->keyboard.capitalization = Capitalization::Off;
+    refreshTextInput();
+}
+
+TextEdit& TextEdit::setEnterSubmits(bool on) {
+    impl_->enterSubmits = on;
+    return *this;
+}
+
+bool TextEdit::enterSubmits() const { return impl_->enterSubmits; }
 
 TextEdit& TextEdit::setLineLimit(std::size_t lines) {
     impl_->lineLimit = lines;
@@ -545,6 +600,13 @@ TextEdit& TextEdit::appendText(std::string_view text) {
         requestOffset({scrollOffset().x, std::numeric_limits<float>::max()});
     }
     return *this;
+}
+
+TextEdit& TextEdit::appendLine(std::string_view text) {
+    if (impl_->doc->length() == 0) return appendText(text);
+    std::string line = "\n";
+    line += text;
+    return appendText(line);
 }
 
 TextEdit& TextEdit::setPlaceholder(std::string text) {
@@ -2101,6 +2163,7 @@ bool TextEdit::handleEvent(const Event& e) {
     }
     const bool wasEdited = std::exchange(d.editedPending, false);
     const bool wasRejected = std::exchange(d.rejectedPending, false);
+    const bool submits = std::exchange(d.submitPending, false);
     const bool foldsInput = std::exchange(d.foldsInput, false);
     std::optional<Impl::GutterPress> press = std::exchange(d.gutterPress, std::nullopt);
     const bool hoverEnd = std::exchange(d.hoverEndNow, false);
@@ -2121,6 +2184,7 @@ bool TextEdit::handleEvent(const Event& e) {
             if (!token.expired()) rejected.emit();
         }
         if (foldsInput && !token.expired()) foldsChanged.emit();
+        if (submits && !token.expired()) submitted.emit();
     } catch (...) {
         emitPress();
         throw;
@@ -2205,7 +2269,12 @@ bool TextEdit::Impl::handleKey(const KeyEvent& k) {
         return true;
     case Key::Enter:
         // Ctrl, Cmd or Alt with Enter are left to the host's bindings (a submit).
-        if (readOnly || anyMod) return false;
+        if (anyMod) return false;
+        if (enterSubmits && !shift) {
+            if (!k.repeat) submitPending = true;  // a held Enter submits once
+            return true;
+        }
+        if (readOnly) return false;
         typeText("\n", EditMerge::Never);
         return true;
     case Key::Tab:
@@ -3080,6 +3149,7 @@ void TextEdit::describeAccessibility(AccessInfo& out) const {
     out.role = AccessRole::TextArea;
     out.states.multiline = true;
     out.states.readOnly = d.readOnly;
+    if (!d.readOnly) out.maxLength = detail::accessMaxLength(d.maxLength);
     const TextDocument& src = *d.doc;
     if (const std::uint64_t stamp = accessibilityValueStamp(); out.valueRevision != stamp) {
         out.value = d.accessValue;

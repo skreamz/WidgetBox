@@ -61,18 +61,25 @@ enum class ComboFilter { ShowAll, Prefix, Contains };
 ///   with the list closed it bubbles (a dialog closes). Keys that belong to an IME composition
 ///   are left to it.
 ///
+/// Disabled items (setItemEnabled): a match is shown, with WidgetState::Disabled, and told to screen
+/// readers, but the user cannot choose it and Up and Down pass over it. Opening highlights the next
+/// enabled row when currentIndex()'s is disabled, else the nearest before it, else none. Its text typed
+/// by the user is custom text. App code may still set it.
+///
 /// Read-only (setReadOnly): no user path changes the text. The list never opens (Down, Alt+Down,
 /// F4, the arrow, the accessibility Expand and open() do nothing; those keys bubble), a list
 /// already open chooses nothing, typing does nothing, and an entry typed before is reverted at
 /// its commit. Focus, selection and copy work. setText and setCurrentIndex still apply.
 ///
-/// Committing: Enter with no highlight (the list closes; `submitted` follows), Tab-away and blur
-/// commit the typed text: `committed` is emitted only when the text differs from the last commit.
+/// Committing (TextField::committed): Enter with no highlight (the list closes; `submitted` follows),
+/// Tab-away and blur commit the typed text, when it differs from the last commit.
 /// Blur commits (and closes the list) from afterLayout() in the same update (focus changes run
 /// no user code). A focused ComboBox removed from its window (not destroyed) does not commit:
 /// there is no window, and so no afterLayout(), to commit from; the typed text stays in the
 /// field. Text set from code (setText, setCurrentIndex) emits nothing and is the new
-/// baseline. With setCustomTextAllowed(false), committing text that is not an item (exact,
+/// baseline, except as part of the user's edit, in a handler of the field's own `changed` or
+/// `rejected` (see "Committing" at TextField).
+/// With setCustomTextAllowed(false), committing text that is not an enabled item (exact,
 /// case-sensitive) reverts the text to the last commit and emits nothing.
 ///
 /// Lifetime (Dropdown's): the list's popup belongs to the overlay, created on the first open.
@@ -89,10 +96,15 @@ public:
     explicit ComboBox(std::vector<std::string> items = {}, std::string text = {});
     ~ComboBox() override;
 
-    /// Replaces the items, emitting nothing. An open list is filtered again (closed when nothing
+    /// Replaces the items, all enabled, emitting nothing. An open list is filtered again (closed when nothing
     /// is left to show); its highlight stays on the same item when it is still shown.
     ComboBox& setItems(std::vector<std::string> items);
     const std::vector<std::string>& items() const { return items_; }
+    /// Whether the user can choose item `index` (default true); ignored outside items(). An open list
+    /// follows at once: a highlight on an item that is disabled moves on. Emits nothing.
+    ComboBox& setItemEnabled(std::size_t index, bool on);
+    /// False for an index outside items().
+    bool itemEnabled(std::size_t index) const;
     /// An open list showing typed matches is filtered again.
     ComboBox& setFilter(ComboFilter f);
     ComboFilter filter() const { return filter_; }
@@ -102,7 +114,7 @@ public:
     /// The index of the first item equal to the text (exact, case-sensitive), else nullopt.
     std::optional<std::size_t> currentIndex() const;
     /// Sets the text to that item's (nullopt, or an index outside items(), clears it). Emits
-    /// nothing; the text is the new commit baseline.
+    /// nothing; the text is the new commit baseline, as setText's is.
     ComboBox& setCurrentIndex(std::optional<std::size_t> index);
 
     /// Opens the list unfiltered, highlighting currentIndex()'s row, else row 0. A no-op without a
@@ -117,9 +129,10 @@ public:
     std::optional<std::size_t> highlighted() const;
 
     /// TextField::setText, returning this type: emits nothing, and the text is the new commit
-    /// baseline. An open list showing typed matches is filtered again. It hides TextField::setText,
-    /// which is not virtual: call it through a ComboBox (a call through a TextField& leaves the
-    /// baseline as it was, so the next commit reports the text as an edit).
+    /// baseline, unless a handler of the field's own `changed` or `rejected` sets it as part of the
+    /// user's edit (it then commits with it). An open list showing typed matches is filtered again.
+    /// It hides TextField::setText, which is not virtual: call it through a ComboBox (a call
+    /// through a TextField& does not filter the list again).
     ComboBox& setText(std::string text);
     /// TextField's selection helpers, returning this type for fluent chains.
     ///@{
@@ -155,7 +168,8 @@ public:
         itemChosen.connect(std::move(fn));
         return *this;
     }
-    /// Connects fn to committed.
+    /// Connects fn to TextField::committed: an item chosen, or typed text committed by Enter, Tab-away or
+    /// blur when it differs from the last commit.
     ComboBox& onCommit(std::function<void(const std::string&)> fn) {
         committed.connect(std::move(fn));
         return *this;
@@ -169,14 +183,10 @@ public:
 
     /// An item was chosen from the list (its index in items()); committed follows.
     Signal<std::size_t> itemChosen;
-    /// The text was committed: an item chosen, or typed text committed by Enter, Tab-away or
-    /// blur when it differs from the last commit.
-    Signal<const std::string&> committed;
 
 protected:
     void paintContent(Painter& p) override;
     void focusChanged(bool gained) override;
-    void afterLayout() override;
     std::span<const std::string_view> styleParts() const override;
     Insets reservedInsets() const override { return {0, 0, kArrowWidth, 0}; }
     /// Moves the (closed) list popup into the new window's overlay.
@@ -202,6 +212,10 @@ private:
         std::uint64_t id;
     };
 
+    /// @cond WB_INTERNAL
+    /// Closes the list, then commits the typed text or reverts it.
+    void internalCommitText() override;
+    /// @endcond
     bool handleKey(const KeyEvent& k);
     /// The arrow's room: from the text box to the field's edge where the layout ends.
     bool onArrow(Vec2 point) const;
@@ -216,26 +230,28 @@ private:
     /// The highlighted row (none while closed or with nothing highlighted).
     std::optional<std::size_t> highlightedRow() const;
     void highlightRow(std::size_t row);
-    /// Moves the highlight by delta rows (see the class comment).
-    void moveHighlight(int delta);
+    /// The first enabled row at or after `from` (before, unless `down`).
+    std::optional<std::size_t> enabledRow(std::size_t from, bool down) const;
+    /// Highlights row `row`, else the next enabled one, else the nearest before it, else nothing.
+    void highlightNear(std::size_t row);
+    /// Moves the highlight to the next enabled row, or the previous (see the class comment).
+    void moveHighlight(bool down);
+    /// Whether the text is that of an enabled item.
+    bool namesEnabledItem() const;
     /// A row was chosen (Enter, a click, a tap).
     void chooseRow(std::size_t row);
-    /// Commits the typed text (Enter with no highlight, blur).
-    void commitText();
     void buildList(Window& win);
     /// Removes the popup without closing it first (it is closed or going away).
     void dropList();
     detail::ComboList* list() const;
 
     std::vector<std::string> items_;
+    std::vector<bool> disabled_;  ///< per item; empty until one is disabled
     ComboFilter filter_ = ComboFilter::Contains;
     bool customText_ = true;
-    /// The last committed text (or the text set from code).
-    std::string baseline_;
     /// What the open list shows (item indices), and whether it is filtered by the text.
     std::vector<std::size_t> shown_;
     bool filtered_ = false;
-    bool blurOwed_ = false;  ///< a blur's commit and close, from afterLayout()
     std::optional<ArrowPress> arrowPress_;
     bool arrowHover_ = false;  ///< a mouse or pen is over the arrow part (cursor())
     /// The list, in the overlay; nulled by popupGone_ when it is destroyed.

@@ -393,6 +393,37 @@ TEST_CASE("direction marks are invisible and have a stop") {
     CHECK(f.shown("ab CD.\u200F") == "ab ?.DC");
 }
 
+TEST_CASE("the marks of keepLeftToRight take no width and draw nothing") {
+    Fonts f;
+    for (const TextDirection d : {TextDirection::Auto, TextDirection::LeftToRight, TextDirection::RightToLeft})
+        for (const float spacing : {0.0f, 3.0f})
+            for (const char* s : {"+2", "3 - 1 = 2", "+972 (3) 555-0123", "2 : 1", "AB"}) {
+                CAPTURE(s);
+                const TextOptions o{.letterSpacing = spacing, .direction = d};
+                const std::string plain = bidiText(s), kept = wb::keepLeftToRight(plain);
+                const auto run = f.fs.shapeFor(kept, {"Inter"}, 16, 1, o);
+                const auto bare = f.fs.shapeFor(plain, {"Inter"}, 16, 1, {.letterSpacing = spacing});
+                CHECK(run.dst.size() == bare.dst.size());
+                CHECK(run.size.w == doctest::Approx(bare.size.w));
+                CHECK(run.size.h == bare.size.h);
+                const auto stops = f.stops(kept, o);
+                checkStops(kept, stops, o);
+                REQUIRE(stops.size() == f.stops(plain).size() + 2);
+                CHECK(stops[0].x == stops[1].before);                                  // U+2066
+                CHECK(stops[stops.size() - 2].x == stops[stops.size() - 1].before);    // U+2069
+                // The signs and digits stand as they do in a left-to-right text.
+                std::string shown = shownOrder(kept, stops);
+                std::erase(shown, '?');
+                CHECK(shown == f.shown(s, {.direction = TextDirection::LeftToRight}));
+            }
+    // Inside a Hebrew line.
+    const std::string line = bidiText("AB ") + wb::keepLeftToRight("3 - 1 = 2") + bidiText(" CD");
+    std::string shown = shownOrder(line, f.stops(line));
+    std::erase(shown, '?');
+    CHECK(shown == "DC 3 - 1 = 2 BA");
+    CHECK(f.fs.measure(line, "Inter", 16, 1, {}).w == doctest::Approx(f.width("AB 3 - 1 = 2 CD")));
+}
+
 TEST_CASE("left-to-right text is laid out as before") {
     // The values of commit 5bfed7c2, the last one without reading order, at size 16 and scale 1.
     // "Mix" is Noto Sans Hebrew, then Inter, then Noto Naskh Arabic: its Latin letters fall back.

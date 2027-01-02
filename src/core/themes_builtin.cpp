@@ -276,8 +276,9 @@ void addRules(Theme& t) {
     t.rule({"GutterMarker", "warning"}, {.foreground = p.warning});
     t.rule({"GutterMarker", "info"}, {.foreground = p.primary});
     t.rule({"GutterMarker", "breakpoint"}, {.foreground = p.danger});
-    // NumberField's prefix label, 6 from the value, and the value's fraction under the text.
+    // NumberField's prefix and suffix, 6 from the value, and the value's fraction under the text.
     t.rule({"NumberField", "", {}, "prefix"}, {.foreground = p.textMuted, .padding = Insets{0, 0, 6, 0}});
+    t.rule({"NumberField", "", {}, "suffix"}, {.foreground = p.textMuted, .padding = Insets{6, 0, 0, 0}});
     t.rule({"NumberField", "", {}, "fill"}, {.background = highlight});
     // ComboBox's arrow, and its list on the popup's card (the popup draws the background).
     t.rule({"ComboBox", "", {}, "arrow"}, {.foreground = p.textMuted});
@@ -304,6 +305,7 @@ void addRules(Theme& t) {
     t.rule({"DropdownItem", "", WidgetState::Hovered}, {.background = highlight});
     t.rule({"DropdownItem", "", WidgetState::Focused}, {.background = highlight});
     t.rule({"DropdownItem", "", WidgetState::Checked}, {.foreground = p.primary});
+    t.rule({"DropdownItem", "", WidgetState::Disabled}, {.foreground = p.textMuted});
     t.rule({"Tooltip"}, {.background = p.surfaceRaised,
                          .foreground = p.text,
                          .border = p.border,
@@ -434,6 +436,7 @@ void addRules(Theme& t) {
         t.rule({row, "", WidgetState::Hovered}, {.background = highlight});
         t.rule({row, "", WidgetState::Checked}, {.background = selection});
         t.rule({row, "inactive", WidgetState::Checked}, {.background = inactive});
+        t.rule({row, "", WidgetState::Disabled}, {.foreground = p.textMuted});
     }
     t.rule({"TreeRow", "", {}, "branch"}, {.foreground = p.textMuted});
     t.rule({"TreeRow", "", WidgetState::Hovered, "branch"}, {.foreground = p.text});
@@ -460,6 +463,7 @@ void addRules(Theme& t) {
     t.rule({"GridCell", "", WidgetState::Hovered}, {.background = highlight});
     t.rule({"GridCell", "", WidgetState::Checked}, {.background = selection});
     t.rule({"GridCell", "inactive", WidgetState::Checked}, {.background = inactive});
+    t.rule({"GridCell", "", WidgetState::Disabled}, {.foreground = p.textMuted});
     // Drag and drop (2b-2): the preview follows the pointer on a raised card; muted while
     // nothing accepts the drag.
     t.rule({"DragPreview"}, {.background = p.surfaceRaised,
@@ -486,10 +490,15 @@ void addRules(Theme& t) {
     t.rule({"TabBar", "", WidgetState::Hovered, "tab"}, {.background = highlight, .foreground = p.text});
     t.rule({"TabBar", "", WidgetState::Pressed, "tab"}, {.backgroundMix = pressMix});
     t.rule({"TabBar", "", WidgetState::Checked, "tab"}, {.background = p.surface, .foreground = p.text});
+    // Half as strong as the other tabs, whose text is muted already.
+    Color faint = p.textMuted;
+    faint.a = 0x80;
+    t.rule({"TabBar", "", WidgetState::Disabled, "tab"}, {.foreground = faint});
     t.rule({"TabBar", "", {}, "indicator"}, {.background = p.textMuted});
     t.rule({"TabBar", "active", {}, "indicator"}, {.background = p.primary});
     t.rule({"TabBar", "", {}, "close"}, {.foreground = p.textMuted, .radius = k.radiusSm});
     t.rule({"TabBar", "", WidgetState::Hovered, "close"}, {.background = highlight, .foreground = p.text});
+    t.rule({"TabBar", "", WidgetState::Disabled, "close"}, {.foreground = faint});
     t.rule({"TabBar", "", {}, "overflow"}, {.foreground = p.textMuted});
     t.rule({"TabBar", "", {}, "insert"}, {.background = p.primary});
     t.rule({"TabView"}, {.background = p.surface});

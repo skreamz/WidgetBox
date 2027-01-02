@@ -97,6 +97,56 @@ bool dragSource(wb::DragData& d, wb::DragOptions&) {
 
 // ---- ScrollArea ----
 
+TEST_CASE("a Slider in a ScrollArea: its touch drag is one edit and nothing pans") {
+    Rig f;
+    auto& host = f.panel({0, 0, 400, 300});
+    Area a(host);
+    auto& s = a.row.add<wb::Slider>(0.f, 100.f, 0.f);
+    std::vector<std::string> log;
+    s.onEditBegun([&] { log.push_back("begin"); });
+    s.onEditEnded([&](bool committed) { log.push_back(committed ? "end 1" : "end 0"); });
+    f.ctx.update(0);
+    const wb::Vec2 c = s.bounds().center();
+    f.down(c);
+    f.move({c.x + 20, c.y - 40});
+    f.move({c.x + 20, c.y - 80});
+    CHECK(log == std::vector<std::string>{"begin"});
+    f.up({c.x + 20, c.y - 80});
+    CHECK(log == std::vector<std::string>{"begin", "end 1"});
+    CHECK(a.area.scrollOffset().y == 0);
+
+    SUBCASE("nor after Escape, while the finger is still down") {
+        log.clear();
+        f.down(c);
+        f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::Escape, true});
+        f.ctx.update(0);
+        f.move({c.x, c.y - 40});
+        f.move({c.x, c.y - 80});
+        f.up({c.x, c.y - 80});
+        CHECK(log == std::vector<std::string>{"begin", "end 0"});
+        CHECK(a.area.scrollOffset().y == 0);
+    }
+}
+
+TEST_CASE("a recogniser that takes a Slider's finger commits its edit") {
+    Rig f;
+    auto& s = f.canvas.add<wb::Slider>(0.f, 100.f, 0.f);
+    place(s, {50, 50, 216, 20});
+    PressLog press(s.addGesture<wb::LongPressRecognizer>());
+    std::vector<std::string> log;
+    s.onEditBegun([&] { log.push_back("begin"); });
+    s.onEditEnded([&](bool committed) { log.push_back(committed ? "end 1" : "end 0"); });
+    f.ctx.update(0);
+    f.down(s.bounds().center());
+    CHECK(log == std::vector<std::string>{"begin"});
+    hold(f.ctx, 1);
+    CHECK(press.began());
+    CHECK(log == std::vector<std::string>{"begin", "end 1"});
+    CHECK_FALSE(s.editing());
+    f.up(s.bounds().center());
+    CHECK(log.size() == 2);
+}
+
 TEST_CASE("a scroll versus a long press: a pan past the slop scrolls and the long press never fires") {
     Rig f;
     auto& host = f.panel({0, 0, 400, 300});

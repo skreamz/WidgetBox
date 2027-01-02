@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "test_support.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/command.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
@@ -98,6 +99,9 @@ struct Fixture {
         ctx.update(0);
     }
 };
+
+// What a released handler does to its control.
+enum class Ends { Disables, Hides, Removes };
 
 }  // namespace
 
@@ -680,4 +684,147 @@ TEST_CASE("destroying the Context while touch controls are held runs no handler"
     CHECK(moves == 0);
     CHECK(releases == 0);
     CHECK(buttonReleases == 0);
+}
+
+TEST_CASE("a touch button pressed again after a lost release stays up when released disables, hides or removes it") {
+    for (const Ends how : {Ends::Disables, Ends::Hides, Ends::Removes}) {
+        CAPTURE(static_cast<int>(how));
+        Fixture f;
+        auto& rec = f.canvas.add<PadRecorder>();
+        f.ctx.update(0);
+        rec.focus();
+        f.button.setGamepadButton(GamepadButton::A);
+        ButtonLog log(f.button);
+        bool gone = false;
+        f.button.destroyed.connect([&gone] { gone = true; });
+        f.button.released.connect([&f, how] {
+            if (how == Ends::Disables) f.button.setEnabled(false);
+            else if (how == Ends::Hides) f.button.setVisible(false, wb::Transition::Immediate);
+            else f.button.remove(wb::Transition::Immediate);
+        });
+        touch(f.ctx, f.win, A::Down, {550, 550}, 1);
+        REQUIRE(f.button.down());
+        touch(f.ctx, f.win, A::Down, {550, 550}, 1);  // its Up never came
+        f.ctx.update(0);
+        CHECK(log.pressed == 1);
+        CHECK(log.released == 1);
+        CHECK(gone == (how == Ends::Removes));
+        if (!gone) CHECK_FALSE(f.button.down());
+        REQUIRE(rec.buttons.size() == 2);
+        CHECK(rec.buttons[0].down);
+        CHECK_FALSE(rec.buttons[1].down);
+        f.ctx.update(1);
+        CHECK(log.held == 0);
+    }
+}
+
+TEST_CASE("a stick pressed again after a lost release lets go when released disables, hides or removes it") {
+    for (const Ends how : {Ends::Disables, Ends::Hides, Ends::Removes}) {
+        CAPTURE(static_cast<int>(how));
+        Fixture f;
+        auto& rec = f.canvas.add<PadRecorder>();
+        f.ctx.update(0);
+        rec.focus();
+        f.stick.setGamepadStick(wb::GamepadStick::Left);
+        f.stick.setMode(wb::VirtualStick::Mode::Fixed);  // off its centre from the press on
+        StickLog log(f.stick);
+        bool gone = false;
+        f.stick.destroyed.connect([&gone] { gone = true; });
+        f.stick.released.connect([&f, how] {
+            if (how == Ends::Disables) f.stick.setEnabled(false);
+            else if (how == Ends::Hides) f.stick.setVisible(false, wb::Transition::Immediate);
+            else f.stick.remove(wb::Transition::Immediate);
+        });
+        touch(f.ctx, f.win, A::Down, {200, 450}, 1);
+        REQUIRE(f.stick.active());
+        touch(f.ctx, f.win, A::Down, {200, 450}, 1);  // its Up never came
+        f.ctx.update(0);
+        CHECK(log.releases == 1);
+        CHECK(gone == (how == Ends::Removes));
+        if (!gone) {
+            CHECK_FALSE(f.stick.active());
+            CHECK(f.stick.value() == Vec2{0, 0});
+        }
+        CHECK(log.moves.back() == Vec2{0, 0});
+        CHECK(rec.last(GamepadAxis::LeftX) == 0.f);
+    }
+}
+
+TEST_CASE("a second Down after a lost release is a press of its own") {
+    Fixture f;
+    ButtonLog button(f.button);
+    StickLog stick(f.stick);
+    for (int i = 0; i < 2; ++i) {
+        touch(f.ctx, f.win, A::Down, {550, 550}, 1);
+        touch(f.ctx, f.win, A::Down, {100, 400}, 2);
+    }
+    CHECK(button.pressed == 2);
+    CHECK(button.released == 1);
+    CHECK(stick.releases == 1);
+    CHECK(f.button.down());
+    CHECK(f.stick.active());
+    touch(f.ctx, f.win, A::Up, {550, 550}, 1);
+    CHECK(button.released == 2);
+}
+
+TEST_CASE("a screen reader's tap presses a touch button whose last release is still owed") {
+    struct Tapped : wb::TouchButton {
+        using TouchButton::TouchButton;
+        bool tap() { return performAccessibilityAction(wb::AccessAction::Activate, {}); }
+    };
+    Fixture f;
+    auto& b = place(f.canvas.add<Tapped>("B"), 300, 0, 400, 100);
+    f.ctx.update(0);
+    ButtonLog log(b);
+    bool disables = false;
+    b.released.connect([&] {
+        if (disables) b.setEnabled(false);
+    });
+    touch(f.ctx, f.win, A::Down, {350, 50}, 1);
+    b.setEnabled(false);
+    b.setEnabled(true);
+    REQUIRE(log.released == 0);
+    CHECK(b.tap());
+    CHECK(log.pressed == 2);
+    CHECK(log.released == 2);
+    touch(f.ctx, f.win, A::Up, {350, 50}, 1);
+    // The owed release disables it: no tap.
+    touch(f.ctx, f.win, A::Down, {350, 50}, 1);
+    b.setEnabled(false);
+    b.setEnabled(true);
+    disables = true;
+    b.tap();
+    CHECK(log.pressed == 3);
+    CHECK(log.released == 3);
+    CHECK_FALSE(b.down());
+}
+
+// Nothing around a direct call makes a removal wait, so this is for the ASan run above all.
+TEST_CASE("touch controls may be removed by the handlers of an event that a host sends itself") {
+    Fixture f;
+    bool gone = false;
+    const auto event = [](A a, Vec2 p) { return wb::PointerEvent{a, wb::PointerType::Touch, p, 0, 1}; };
+    SUBCASE("a stick's moved") {
+        f.stick.destroyed.connect([&gone] { gone = true; });
+        f.stick.handleEvent(event(A::Down, {100, 400}));
+        f.stick.moved.connect([&f](Vec2) { f.stick.remove(); });
+        f.stick.handleEvent(event(A::Up, {100, 400}));
+    }
+    SUBCASE("a stick's owed release") {
+        f.stick.destroyed.connect([&gone] { gone = true; });
+        f.stick.released.connect([&f] { f.stick.remove(); });
+        touch(f.ctx, f.win, A::Down, {100, 400}, 1);
+        f.stick.setEnabled(false);
+        f.stick.setEnabled(true);
+        f.stick.handleEvent(event(A::Down, {100, 400}));
+    }
+    SUBCASE("a button's owed release") {
+        f.button.destroyed.connect([&gone] { gone = true; });
+        f.button.released.connect([&f] { f.button.remove(); });
+        touch(f.ctx, f.win, A::Down, {550, 550}, 1);
+        f.button.setEnabled(false);
+        f.button.setEnabled(true);
+        f.button.handleEvent(event(A::Down, {550, 550}));
+    }
+    CHECK(gone);
 }

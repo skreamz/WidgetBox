@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <string>
@@ -25,6 +26,7 @@ class Popup;
 struct RichText;
 enum class TimerId : std::uint64_t;
 namespace detail {
+struct TextFit;
 class DropdownItem;
 }
 
@@ -120,6 +122,19 @@ public:
     Label& setTextDirection(TextDirection d);
     /// The direction set by setTextDirection.
     TextDirection textDirection() const { return direction_; }
+    /// Draws the text smaller when its content box is too small for it, down to a font size of `leastSize`
+    /// (layout units, multiplied by Widget::fontFactor as the style's size is). 0, the default, a negative
+    /// value or NaN turns it off, and a size that is not below the style's does nothing. measure() still
+    /// asks for the full size, so a label shrinks only when it gets less room, or when the line limit or
+    /// the width would cut its text; it has the full size again when there is room. The size goes down in
+    /// steps of 0.5 to the largest one that fits: without wrap, every line within the width; with wrap, all
+    /// lines within the height and maxLines(), and no word cut in two. Widths count in whole screen pixels,
+    /// rounded up, as measure() gives them. What doesn't fit at the least size is cut, elided or wrapped as
+    /// set. Rich text shrinks as a whole: every span, prompt and image by the same factor. Letter spacing
+    /// and the text's outline and shadow keep their sizes.
+    Label& setShrinkToFit(float leastSize);
+    /// The least size set by setShrinkToFit (0: off).
+    float shrinkToFit() const;
     /// Reserves width for a sample text (gap 41), as Counter::setReserveDigits does for digits:
     /// measure() is as wide as the wider of the text and `sample`, measured with the same style,
     /// font and options; the height stays the text's. A changing value ("1:05" then "12:40")
@@ -164,6 +179,7 @@ private:
     TextDirection direction_ = TextDirection::Auto;
     std::unique_ptr<Rich> rich_;  ///< null while the label shows plain text
     std::string reserve_;         ///< setReserveText
+    std::unique_ptr<detail::TextFit> fit_;  ///< setShrinkToFit; null while off
 };
 
 class ButtonGroup;
@@ -181,7 +197,7 @@ class ButtonGroup;
 /// checked and emits only clicked.
 class Button : public Widget {
 public:
-    explicit Button(std::string text) : text_(std::move(text)) {}
+    explicit Button(std::string text);
     /// Leaves its ButtonGroup, if any (the group forgets it; no signal).
     ~Button() override;
     /// Connects fn to clicked.
@@ -196,8 +212,8 @@ public:
     Size measure(Size available) override;
     /// Lays the children out in child order (trailing() last, after the text), 6 apart and
     /// centred vertically, as one group placed in the content box by contentAlign(). A group
-    /// wider than the content box starts at its starting edge and the text elides. In a right-to-left
-    /// layout all of it is reflected.
+    /// wider than the content box starts at its starting edge and the text elides, or shrinks first
+    /// (setShrinkToFit). In a right-to-left layout all of it is reflected.
     void arrange(Rect r) override;
     /// Where the icon-and-text group sits in the content box: Start (the default, flush with
     /// the side where the layout starts), Center or End; Fill counts as Start. A shifted group starts on
@@ -206,6 +222,16 @@ public:
     Button& setContentAlign(Align a);
     /// The alignment set by setContentAlign; Align::Start by default.
     Align contentAlign() const { return contentAlign_; }
+    /// Draws the text smaller when the room that the children leave is too narrow for it, down to a font size
+    /// of `leastSize` (layout units, multiplied by Widget::fontFactor as the style's size is). 0, the default,
+    /// a negative value or NaN turns it off, and a size that is not below the style's does nothing. measure()
+    /// still asks for the full size. The size goes down in steps of 0.5 to the largest one that fits the width
+    /// (in whole screen pixels, rounded up, as measure() gives it); at the least size the text elides.
+    /// The children keep their sizes, and the group of them and the smaller text is placed by contentAlign().
+    /// Relayouts when it changes.
+    Button& setShrinkToFit(float leastSize);
+    /// The least size set by setShrinkToFit (0: off).
+    float shrinkToFit() const;
     /// Marks one child to be laid out after the text (a chevron, a shortcut badge); the other
     /// children stay before it. Null clears the mark; a widget that is not a child of this
     /// button is ignored. The mark clears itself when the child leaves the button (removed or
@@ -265,15 +291,18 @@ private:
     ButtonGroup* group_ = nullptr;  ///< set and cleared by ButtonGroup
     Align contentAlign_ = Align::Start;
     bool checkable_ = false;
+    std::unique_ptr<detail::TextFit> fit_;  ///< setShrinkToFit; null while off
 };
 
 namespace detail {
-// Shared by Checkbox and Radio: a 16x16 indicator (the part "indicator"), an 8 gap, then the text
-// drawn by the widget in style().foreground.
+// Shared by Checkbox, Radio and Switch: a box (a 16x16 indicator, the part "indicator"; a Switch's
+// track), an 8 gap, then the text drawn by the widget in style().foreground.
 class Toggle : public Widget {
 public:
     bool checked() const { return state().has(WidgetState::Checked); }
     const std::string& text() const { return text_; }
+    // See the subclasses' setWrap.
+    bool wrap() const { return wrap_; }
     // {16 + 8 + text width, max(16, text height)} plus the padding.
     Size measure(Size available) override;
     bool focusable() const override { return true; }
@@ -284,6 +313,13 @@ public:
 protected:
     explicit Toggle(std::string text) : text_(std::move(text)) {}
     void setTextImpl(std::string t);
+    void setWrapImpl(bool on);
+    // What measure() returns for a box of this size.
+    Size measureWith(Size box, Size available) const;
+    // Where a box of this size is drawn, in the coordinates of bounds(): beside the first line.
+    Rect boxRect(Size box) const;
+    // Draws the text beside a box of this size.
+    void paintTextBeside(Painter& p, Size box);
     void paintContent(Painter& p) override;
     // Named by text() (label() wins), checkable; Activate toggles as Space does.
     void describeAccessibility(AccessInfo& out) const override;
@@ -297,7 +333,16 @@ protected:
     virtual std::size_t indicatorPart() const { return 0; }
 
 private:
+    // The text's top below the content box's, its height and that of its first line.
+    struct TextPlace {
+        float top = 0, height = 0, line = 0;
+    };
+    // The place of a wrapped text of several lines; none for one line, which is placed as without wrap.
+    std::optional<TextPlace> severalLines(Size box) const;
+    TextOptions wrapOptions(float width) const;
+
     std::string text_;
+    bool wrap_ = false;
 };
 }  // namespace detail
 
@@ -318,6 +363,12 @@ public:
     Checkbox& setIndeterminate(bool on);
     bool indeterminate() const { return indeterminate_; }
     Checkbox& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
+    /// On: the text breaks into lines at the width left beside the box, as Label::setWrap breaks it
+    /// (LayoutParams::minContent keeps the widest word whole), and the widget grows with them. The
+    /// box stands beside the first line. In a taller widget the text is centred down, as without wrap;
+    /// several lines that do not fit its height are cut at the end. A wrapped text follows Style::lineHeight.
+    /// Off, the default: the text ends in an ellipsis where it does not fit. Relayouts when it changes.
+    Checkbox& setWrap(bool on) { setWrapImpl(on); return *this; }
     /// Connects fn to toggled.
     Checkbox& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
     /// Widget::setTooltip, returning this type for fluent chains.
@@ -362,6 +413,12 @@ public:
     /// Sets the Checked state, unchecking every checked sibling when turning on; emits nothing.
     Radio& setChecked(bool on);
     Radio& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
+    /// On: the text breaks into lines at the width left beside the box, as Label::setWrap breaks it
+    /// (LayoutParams::minContent keeps the widest word whole), and the widget grows with them. The
+    /// box stands beside the first line. In a taller widget the text is centred down, as without wrap;
+    /// several lines that do not fit its height are cut at the end. A wrapped text follows Style::lineHeight.
+    /// Off, the default: the text ends in an ellipsis where it does not fit. Relayouts when it changes.
+    Radio& setWrap(bool on) { setWrapImpl(on); return *this; }
     Radio& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
     /// Widget::setTooltip, returning this type for fluent chains.
     Radio& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
@@ -397,7 +454,7 @@ private:
 /// text (all of it reflected in a right-to-left layout, so the thumb is at the right while off), drawn in
 /// style().foreground. Clicking, Space, Enter, gamepad A or the accessibility Activate action flips it and
 /// emits toggled; setChecked emits nothing. It measures {36 + 8 + text width, max(20, text height)} plus the
-/// padding, the track centred down.
+/// padding, the track centred down (beside the first line of a wrapped text: setWrap).
 ///
 /// The thumb slides on its own clock each time Checked flips (setChecked or a user toggle), over
 /// the thumb part's transitionSeconds and transitionEase in Context::time(), from wherever it
@@ -419,6 +476,8 @@ public:
     Switch& setChecked(bool on) { flip(on); return *this; }
     /// Replaces the text (relayouts and repaints).
     Switch& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
+    /// Checkbox::setWrap, with the track in the box's place.
+    Switch& setWrap(bool on) { setWrapImpl(on); return *this; }
     /// Connects fn to toggled.
     Switch& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
     /// Widget::setTooltip, returning this type for fluent chains.
@@ -601,6 +660,21 @@ private:
 /// up/down step (Up increases), and Left/Right are not consumed. In a right-to-left layout a horizontal
 /// slider is reflected: the minimum is at the right, and Left and the D-pad's left raise the value. Values
 /// are always finite and inside [minimum(), maximum()].
+///
+/// Edits: what the user does is reported as editBegun, any number of changed, then
+/// editEnded(committed), so an editor makes one undo entry of it. editing() is true in between.
+/// - A press is one edit until its release or its pointer's Cancel (committed), also when the value
+///   never changed. Another pointer's press is ignored meanwhile, and a key's step is part of it.
+///   A press that a parent forwards to handleEvent can't be followed: it is a whole edit at once.
+/// - Escape during a drag restores the value before the press (changed when it differs), ends with
+///   editEnded(false) and is consumed; the rest of that press does nothing.
+/// - A slider hidden, disabled or moved to another window during a drag, or whose release never
+///   came before its pointer's next press, keeps the value reached and emits editEnded(true) from
+///   afterLayout() (or before its next edit).
+/// - A key, D-pad or screen reader step is one edit, and only when it changes the value.
+/// A handler that removes the slider gets no later signal from it, nor does destroying it emit any.
+/// An exception from a handler propagates and the edit still ends, once: a drag at its release,
+/// any other in the next update.
 class Slider : public Widget {
 public:
     /// Non-finite bounds fall back to 0 and 1, and reversed bounds are swapped.
@@ -619,8 +693,19 @@ public:
     /// Re-lays the slider out; the value is kept. Emits nothing.
     Slider& setOrientation(Orientation o);
     Orientation orientation() const { return orientation_; }
+    /// What a screen reader says for a value, such as "50 percent" or "Medium", in place of the
+    /// number (null: the number again). Called with value() when the accessibility tree describes
+    /// the slider, so it must not change the UI; an exception from it comes out of
+    /// Context::update(). Set it again when its texts change for another reason than the value.
+    Slider& setValueText(std::function<std::string(float)> text);
+    /// Whether an edit is open (editBegun emitted, editEnded not yet).
+    bool editing() const { return editing_; }
     /// Connects fn to changed.
     Slider& onChange(std::function<void(float)> fn) { changed.connect(std::move(fn)); return *this; }
+    /// Connects fn to editBegun.
+    Slider& onEditBegun(std::function<void()> fn) { editBegun.connect(std::move(fn)); return *this; }
+    /// Connects fn to editEnded.
+    Slider& onEditEnded(std::function<void(bool)> fn) { editEnded.connect(std::move(fn)); return *this; }
     Size measure(Size available) override;
     bool handleEvent(const Event& e) override;
     bool focusable() const override { return true; }
@@ -637,32 +722,60 @@ public:
     std::string_view typeName() const override { return "Slider"; }
     Role role() const override { return Role::Slider; }
 
-    /// Fires with the new value when user input changes it (not from setValue).
+    /// Fires with the new value when user input changes it (not from setValue), Escape's restore
+    /// included.
     Signal<float> changed;
+    /// An edit starts.
+    Signal<> editBegun;
+    /// An edit ends: true when its value stays, false when Escape put the old value back. Only
+    /// Escape restores it: a pad's buttons and Key::Back never do.
+    Signal<bool> editEnded;
 
 protected:
     void paintContent(Painter& p) override;
     std::span<const std::string_view> styleParts() const override;
-    /// Named by label(); range {minimum, maximum, value, step} and the value as text (up to 3
-    /// decimals, trailing zeros trimmed). Increment and Decrement step up and down as the
-    /// arrow keys do, emitting changed. No Activate.
+    void afterLayout() override;
+    bool cancelPointerGesture() override;
+    void captureDropped(PointerType type, std::uint64_t pointerId) override;
+    /// Named by label(); range {minimum, maximum, value, step} and the value as text
+    /// (setValueText's, else up to 3 decimals, trailing zeros trimmed). Increment and Decrement step
+    /// up and down as the arrow keys do, one edit each. No Activate.
     void describeAccessibility(AccessInfo& out) const override;
     bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override;
 
 private:
     float clampSnap(float v) const;
-    void userSet(float v);
+    /// Sets the value and emits changed when it moved, after UiFeedback::Step when `tell`.
+    void userSet(float v, bool tell);
     /// Sets the value from a window point: its x when horizontal, its y when vertical.
     void setFromPoint(Vec2 pos);
     /// setFromPoint for a pointer event; a touch drag of a stepped slider ticks Selection per new step.
     void setFromPointTick(const PointerEvent& p);
+    /// A key's, pad's or screen reader's new value: an edit of its own when it changes the value.
+    void stepTo(float v);
+    /// One whole edit around `change` (user code runs).
+    template <class F>
+    void wholeEdit(F change);
+    /// Sends the end afterLayout() still owes, before a step reads the value. False when its
+    /// handler removed or disabled the slider.
+    bool settleEnd();
+    void beginEdit();
+    /// Ends the open edit, if any: editEnded(commit), unless the slider is being removed.
+    void finishEdit(bool commit);
+    /// Leaves the open edit's end to afterLayout(). Runs no user code.
+    void oweEnd(bool commit);
     float keyStep() const;
     bool vertical() const { return orientation_ == Orientation::Vertical; }
 
     float min_ = 0, max_ = 1, value_ = 0, step_ = 0;
     Orientation orientation_ = Orientation::Horizontal;
-    /// The pointer of the drag in progress; its capture is checked on every event.
+    std::function<std::string(float)> valueText_;
+    bool editing_ = false;
+    float editStart_ = 0;            ///< the value before the edit
+    std::optional<bool> endOwed_;    ///< the open edit's editEnded, from afterLayout()
+    /// The pointer of the press in progress; its capture is checked on every event.
     bool dragging_ = false;
+    bool cancelled_ = false;  ///< Escape ended the press's edit: the rest of it is ignored
     PointerType dragType_ = PointerType::Mouse;
     std::uint64_t dragId_ = 0;
 };
@@ -749,6 +862,19 @@ private:
 /// the Dropdown takes focus, and `changed` is emitted when the index differs. Escape, gamepad B,
 /// Back or a press outside close the list without changing anything.
 ///
+/// Type-ahead: a letter (A to Z) or digit key without Ctrl, Alt or Super goes to an entry, by
+/// ItemView's rules: keys typed within a second form a prefix, and the next entry (wrapping) that
+/// starts with it, ASCII case-insensitively, is the match; repeating one letter cycles through its
+/// matches. In the open list it moves the focus. On the focused, closed Dropdown it opens the list with
+/// the focus on the match, counted from the selected entry; without a match it does nothing and the key
+/// goes on to the bindings. It selects nothing: Enter chooses.
+///
+/// Disabled entries (setItemEnabled): drawn with WidgetState::Disabled and told to screen readers. The
+/// user cannot choose one, and the keys and type-ahead pass over it; app code may still select it, and
+/// one that is selected when it is disabled stays selected. Where the focus would go to a disabled
+/// selected entry it goes to the next enabled one, else to the nearest before it, else to the list
+/// itself (Escape still closes it).
+///
 /// Lifetime: the list belongs to the overlay. Destroying the Dropdown removes it (deferred when
 /// dispatching); removing the list (or destroying the window) leaves the Dropdown usable, and the
 /// next open() creates a new one. isOpen() follows the list's Popup::isOpen(), so a list closed
@@ -758,9 +884,14 @@ public:
     explicit Dropdown(std::vector<std::string> items = {});
     ~Dropdown() override;
 
-    /// Replaces the entries and clears the selection, emitting nothing. An open list closes.
+    /// Replaces the entries, all enabled, and clears the selection, emitting nothing. An open list closes.
     Dropdown& setItems(std::vector<std::string> items);
     const std::vector<std::string>& items() const { return items_; }
+    /// Whether the user can choose entry `index` (default true); ignored outside items(). An open list
+    /// follows at once: focus on an entry that is disabled moves on. Emits nothing.
+    Dropdown& setItemEnabled(std::size_t index, bool on);
+    /// False for an index outside items().
+    bool itemEnabled(std::size_t index) const;
     /// The selected entry's index; nullopt (or an index outside items()) selects nothing. Emits
     /// nothing.
     Dropdown& setSelected(std::optional<std::size_t> index);
@@ -830,10 +961,21 @@ private:
     /// The list's ScrollArea and its i-th item, or null.
     Widget* listArea() const;
     Widget* listItem(std::size_t i) const;
-    /// Moves focus to the selected item (or the first) and scrolls it into view.
-    void focusList();
+    /// Opens the list: with the focus on entry `match`, else as open() does.
+    void showList(std::optional<std::size_t> match);
+    /// What takes the focus for entry `from`: it, else the next that can, else the nearest before it,
+    /// else the list's area. Null without a list.
+    Widget* focusTarget(std::size_t from) const;
+    /// Moves focus to focusTarget(from) and scrolls it into view.
+    void focusList(std::size_t from);
+    /// A letter or digit typed at entry `from` (none: before the first): focuses the match, opening a
+    /// closed list. False without a match.
+    bool typeAhead(char c, std::optional<std::size_t> from);
 
     std::vector<std::string> items_;
+    std::vector<bool> disabled_;  ///< per entry; empty until one is disabled
+    std::string typed_;           ///< type-ahead: the prefix, and when its last letter came
+    double typedAt_ = 0;
     std::optional<std::size_t> selected_;
     std::string placeholder_;
     /// measure()'s text size (the widest item or placeholder) and what it was measured with.

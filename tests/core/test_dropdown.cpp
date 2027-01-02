@@ -839,3 +839,325 @@ TEST_CASE("a Dropdown moved to another window opens its list there") {
     CHECK(d.isOpen());
     CHECK(popups(w1).empty());
 }
+
+// ---- Type-ahead and disabled entries ----
+
+TEST_CASE("a closed Dropdown opens at the letter") {
+    Fixture f({"alpha", "beta", "gamma", "blue"});
+    f.dd.focus();
+    key(f.ctx, f.win, wb::Key::G);
+    REQUIRE(f.dd.isOpen());
+    CHECK(f.item(2).hasFocus());
+    CHECK(f.changes.empty());
+    CHECK_FALSE(f.dd.selected());
+    key(f.ctx, f.win, wb::Key::Enter);  // Enter chooses
+    CHECK_FALSE(f.dd.isOpen());
+    CHECK(f.dd.hasFocus());
+    CHECK(f.dd.selected() == std::size_t{2});
+    CHECK(f.changes == std::vector<std::size_t>{2});
+    // From the selected entry on, round the end.
+    f.ctx.update(2);
+    f.dd.setSelected(1);
+    key(f.ctx, f.win, wb::Key::B);
+    REQUIRE(f.dd.isOpen());
+    CHECK(f.item(3).hasFocus());
+    CHECK(f.dd.selected() == std::size_t{1});
+}
+
+TEST_CASE("a letter without a match leaves a closed Dropdown alone and the key unused") {
+    Fixture f;
+    f.dd.focus();
+    int fired = 0;
+    f.ctx.commands().add("x", "X", wb::Shortcut{.key = wb::Key::X}).triggered.connect([&] { ++fired; });
+    key(f.ctx, f.win, wb::Key::X);
+    CHECK_FALSE(f.dd.isOpen());
+    CHECK(f.dd.hasFocus());
+    CHECK(fired == 1);
+    // It starts no prefix either: the next letter counts on its own.
+    key(f.ctx, f.win, wb::Key::B);
+    REQUIRE(f.dd.isOpen());
+    CHECK(f.item(1).hasFocus());
+}
+
+TEST_CASE("a letter with Ctrl, Alt or Super is no type-ahead, one with Shift is") {
+    for (const wb::Modifiers m : {wb::Modifiers{.ctrl = true}, wb::Modifiers{.alt = true}, wb::Modifiers{.super = true}}) {
+        Fixture f;
+        f.dd.focus();
+        const auto press = [&](wb::Modifiers mods) {
+            f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::B, true, false, mods});
+            f.ctx.queueEvent(f.win.id(), wb::KeyEvent{wb::Key::B, false, false, mods});
+            f.ctx.update(0);
+        };
+        press(m);
+        CHECK_FALSE(f.dd.isOpen());
+        key(f.ctx, f.win, wb::Key::Enter);
+        REQUIRE(f.item(0).hasFocus());
+        press(m);
+        CHECK(f.item(0).hasFocus());
+        press({.shift = true});
+        CHECK(f.item(1).hasFocus());
+    }
+}
+
+TEST_CASE("letters in an open list move the focus by a prefix, and one letter repeated cycles") {
+    Fixture f({"beta", "alpha", "blue", "Black", "2 dogs"});
+    f.dd.focus();
+    key(f.ctx, f.win, wb::Key::B);  // opens; the prefix goes on in the list
+    REQUIRE(f.item(0).hasFocus());
+    key(f.ctx, f.win, wb::Key::L);
+    CHECK(f.item(2).hasFocus());
+    key(f.ctx, f.win, wb::Key::A);
+    CHECK(f.item(3).hasFocus());
+    f.ctx.update(1.5);  // the prefix is forgotten
+    key(f.ctx, f.win, wb::Key::B);
+    CHECK(f.item(0).hasFocus());  // round the end
+    key(f.ctx, f.win, wb::Key::B);
+    CHECK(f.item(2).hasFocus());
+    key(f.ctx, f.win, wb::Key::B);
+    CHECK(f.item(3).hasFocus());
+    f.ctx.update(1.5);
+    key(f.ctx, f.win, wb::Key::Num2);
+    CHECK(f.item(4).hasFocus());
+    key(f.ctx, f.win, wb::Key::Z);  // nothing: stays
+    CHECK(f.item(4).hasFocus());
+    CHECK(f.dd.isOpen());
+    CHECK(f.changes.empty());
+}
+
+TEST_CASE("a prefix typed in one list does not go on in the next") {
+    Fixture f;
+    f.dd.focus();
+    key(f.ctx, f.win, wb::Key::B);
+    key(f.ctx, f.win, wb::Key::Escape);
+    REQUIRE_FALSE(f.dd.isOpen());
+    key(f.ctx, f.win, wb::Key::G);
+    REQUIRE(f.dd.isOpen());
+    CHECK(f.item(2).hasFocus());
+    key(f.ctx, f.win, wb::Key::Escape);
+    key(f.ctx, f.win, wb::Key::Enter);
+    key(f.ctx, f.win, wb::Key::A);
+    CHECK(f.item(0).hasFocus());
+}
+
+TEST_CASE("a letter on a Dropdown opened by the pointer moves focus into the list, scrolled to the match") {
+    std::vector<std::string> list = names(50);
+    list.push_back("zebra");
+    Fixture f(list);
+    click(f.ctx, f.win, f.dd.bounds().center());
+    REQUIRE(f.dd.isOpen());
+    REQUIRE(f.dd.hasFocus());
+    key(f.ctx, f.win, wb::Key::Z);
+    f.ctx.update(0);
+    CHECK(f.item(50).hasFocus());
+    CHECK(bottom(f.item(50).bounds()) <= bottom(listOf(f.win)->bounds()) + 0.01f);
+    // A closed one scrolls there too.
+    key(f.ctx, f.win, wb::Key::Escape);
+    f.ctx.update(2);
+    key(f.ctx, f.win, wb::Key::Z);
+    f.ctx.update(0);
+    REQUIRE(f.item(50).hasFocus());
+    CHECK(bottom(f.item(50).bounds()) <= bottom(listOf(f.win)->bounds()) + 0.01f);
+}
+
+TEST_CASE("setItemEnabled and itemEnabled on a Dropdown") {
+    Fixture f;
+    CHECK(f.dd.itemEnabled(0));
+    CHECK_FALSE(f.dd.itemEnabled(3));
+    f.dd.setItemEnabled(3, false).setItemEnabled(1, false);
+    CHECK(f.dd.itemEnabled(0));
+    CHECK_FALSE(f.dd.itemEnabled(1));
+    CHECK_FALSE(f.dd.itemEnabled(3));
+    f.dd.setSelected(1);  // app code may
+    CHECK(f.dd.selected() == std::size_t{1});
+    f.dd.setItemEnabled(0, false);
+    CHECK(f.dd.selected() == std::size_t{1});
+    f.dd.setItemEnabled(0, true);
+    CHECK(f.dd.itemEnabled(0));
+    f.dd.setItems({"a", "b", "c"});  // enables everything
+    for (std::size_t i = 0; i < 3; ++i) CHECK(f.dd.itemEnabled(i));
+    CHECK(f.changes.empty());
+}
+
+TEST_CASE("a disabled Dropdown entry is not chosen by pointer, finger or key, and the list passes over it") {
+    Fixture f(names(5));
+    f.dd.setItemEnabled(1, false).setItemEnabled(4, false);
+    click(f.ctx, f.win, f.dd.bounds().center());
+    REQUIRE(f.dd.isOpen());
+    CHECK(f.item(1).state().has(wb::WidgetState::Disabled));
+    CHECK_FALSE(f.item(2).state().has(wb::WidgetState::Disabled));
+    click(f.ctx, f.win, f.item(1).bounds().center());
+    CHECK(f.dd.isOpen());
+    for (const PointerAction a : {PointerAction::Down, PointerAction::Up})
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{a, PointerType::Touch, f.item(1).bounds().center(), 0, 7});
+    f.ctx.update(0);
+    CHECK(f.dd.isOpen());
+    CHECK_FALSE(f.dd.selected());
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(f.item(0).hasFocus());
+    key(f.ctx, f.win, wb::Key::Down);
+    CHECK(f.item(2).hasFocus());
+    key(f.ctx, f.win, wb::Key::End);
+    CHECK(f.item(3).hasFocus());
+    key(f.ctx, f.win, wb::Key::Enter);
+    CHECK(f.changes == std::vector<std::size_t>{3});
+}
+
+TEST_CASE("type-ahead passes over a disabled entry") {
+    Fixture f({"beta", "blue", "black", "gamma"});
+    f.dd.setItemEnabled(0, false).setItemEnabled(3, false);
+    f.dd.focus();
+    key(f.ctx, f.win, wb::Key::G);  // the only match is disabled: unused
+    CHECK_FALSE(f.dd.isOpen());
+    key(f.ctx, f.win, wb::Key::B);
+    REQUIRE(f.dd.isOpen());
+    CHECK(f.item(1).hasFocus());
+    key(f.ctx, f.win, wb::Key::B);
+    CHECK(f.item(2).hasFocus());
+    key(f.ctx, f.win, wb::Key::B);
+    CHECK(f.item(1).hasFocus());
+}
+
+TEST_CASE("a Dropdown opens with the focus on the nearest enabled entry") {
+    struct Case { std::optional<std::size_t> selected; std::vector<std::size_t> off; int focus; };
+    for (const Case& c : {Case{1, {}, 1}, Case{1, {1}, 2}, Case{1, {1, 2}, 3}, Case{3, {3}, 2}, Case{3, {2, 3}, 1},
+                          Case{std::nullopt, {0}, 1}}) {
+        Fixture f(names(4));
+        f.dd.setSelected(c.selected);
+        for (const std::size_t i : c.off) f.dd.setItemEnabled(i, false);
+        f.dd.focus();
+        key(f.ctx, f.win, wb::Key::Enter);
+        CAPTURE(c.focus);
+        CHECK(f.item(c.focus).hasFocus());
+        CHECK(f.dd.selected() == c.selected);
+        if (c.selected) CHECK(checked(f.item(static_cast<int>(*c.selected))));
+    }
+}
+
+TEST_CASE("all entries disabled in a Dropdown") {
+    Fixture f({"alpha", "beta"});
+    f.dd.setSelected(0);
+    f.dd.setItemEnabled(0, false).setItemEnabled(1, false);
+    auto& other = f.col.add<wb::Button>("other");
+    f.ctx.update(0);
+    f.dd.focus();
+    key(f.ctx, f.win, wb::Key::A);
+    CHECK_FALSE(f.dd.isOpen());
+    key(f.ctx, f.win, wb::Key::Enter);
+    REQUIRE(f.dd.isOpen());
+    CHECK(listOf(f.win)->hasFocus());
+    for (const wb::Key k : {wb::Key::Down, wb::Key::Up, wb::Key::Home, wb::Key::End, wb::Key::PageDown,
+                            wb::Key::PageUp, wb::Key::A, wb::Key::Enter, wb::Key::Space}) {
+        key(f.ctx, f.win, k);
+        CHECK(f.dd.isOpen());
+        CHECK(listOf(f.win)->hasFocus());
+    }
+    pad(f.ctx, f.win, wb::GamepadButton::DPadDown);
+    CHECK(listOf(f.win)->hasFocus());
+    key(f.ctx, f.win, wb::Key::Escape);
+    CHECK_FALSE(f.dd.isOpen());
+    CHECK(f.dd.hasFocus());
+    // Tab leaves it as it leaves an entry.
+    key(f.ctx, f.win, wb::Key::Enter);
+    REQUIRE(listOf(f.win)->hasFocus());
+    key(f.ctx, f.win, wb::Key::Tab);
+    CHECK_FALSE(f.dd.isOpen());
+    CHECK(other.hasFocus());
+    CHECK(f.changes.empty());
+    CHECK(f.dd.selected() == std::size_t{0});
+}
+
+TEST_CASE("an open Dropdown list follows setItemEnabled, and its focus is not lost") {
+    Fixture f(names(4));
+    f.dd.focus();
+    key(f.ctx, f.win, wb::Key::Enter);
+    key(f.ctx, f.win, wb::Key::Down);
+    REQUIRE(f.item(1).hasFocus());
+    f.dd.setItemEnabled(1, false);
+    CHECK(f.item(1).state().has(wb::WidgetState::Disabled));
+    CHECK(f.item(2).hasFocus());
+    f.dd.setItemEnabled(3, false);
+    CHECK(f.item(2).hasFocus());
+    f.dd.setItemEnabled(2, false);
+    CHECK(f.item(0).hasFocus());
+    f.dd.setItemEnabled(0, false);
+    CHECK(listOf(f.win)->hasFocus());
+    CHECK(f.dd.isOpen());
+    f.dd.setItemEnabled(3, true);
+    CHECK_FALSE(f.item(3).state().has(wb::WidgetState::Disabled));
+    CHECK(f.item(3).hasFocus());
+    key(f.ctx, f.win, wb::Key::Enter);
+    CHECK(f.changes == std::vector<std::size_t>{3});
+}
+
+TEST_CASE("an entry disabled while it is pressed is not chosen") {
+    Fixture f;
+    click(f.ctx, f.win, f.dd.bounds().center());
+    const wb::Vec2 at = f.item(1).bounds().center();
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, at});
+    f.ctx.update(0);
+    f.dd.setItemEnabled(1, false);
+    f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Up, PointerType::Mouse, at});
+    f.ctx.update(0);
+    CHECK(f.changes.empty());
+    CHECK(f.dd.isOpen());
+}
+
+TEST_CASE("a blurred handler may remove the Dropdown while setItemEnabled moves the focus") {
+    Fixture f;
+    f.dd.focus();
+    key(f.ctx, f.win, wb::Key::Enter);
+    REQUIRE(f.item(0).hasFocus());
+    f.item(0).blurred.connect([&] { f.dd.remove(); });
+    f.dd.setItemEnabled(0, false);
+    f.ctx.update(0);
+    CHECK(f.col.children().empty());
+    CHECK(popups(f.win).empty());
+}
+
+TEST_CASE("Down and Up at a Dropdown list's ends show the focused entry again") {
+    for (const bool last : {true, false}) {
+        CAPTURE(last);
+        Fixture f(names(50));
+        const int i = last ? 49 : 0;
+        f.dd.setSelected(static_cast<std::size_t>(i));
+        f.dd.focus();
+        key(f.ctx, f.win, wb::Key::Enter);
+        f.ctx.update(0);
+        wb::ScrollArea* sa = listOf(f.win);
+        REQUIRE(sa);
+        const auto inView = [&] {
+            const wb::Rect r = f.item(i).bounds(), b = sa->bounds();
+            return r.y >= b.y - 0.01f && bottom(r) <= bottom(b) + 0.01f;
+        };
+        REQUIRE(f.item(i).hasFocus());
+        REQUIRE(inView());
+        for (const bool jump : {false, true}) {
+            wheel(f.ctx, f.win, sa->bounds().center(), {0, last ? 5.f : -5.f});
+            REQUIRE_FALSE(inView());
+            if (jump) key(f.ctx, f.win, last ? wb::Key::End : wb::Key::Home);
+            else key(f.ctx, f.win, last ? wb::Key::Down : wb::Key::Up);
+            f.ctx.update(0);
+            CHECK(f.item(i).hasFocus());
+            CHECK(inView());
+        }
+    }
+}
+
+TEST_CASE("a Dropdown list without an enabled entry uses up the keys an entry does") {
+    Fixture f({"alpha", "beta"});
+    f.dd.setItemEnabled(0, false).setItemEnabled(1, false);
+    int fired = 0;
+    for (const wb::Key k : {wb::Key::Home, wb::Key::End, wb::Key::PageUp, wb::Key::PageDown})
+        f.ctx.commands()
+            .add("k" + std::to_string(static_cast<int>(k)), "K", wb::Shortcut{.key = k})
+            .triggered.connect([&] { ++fired; });
+    f.dd.focus();
+    key(f.ctx, f.win, wb::Key::Enter);
+    REQUIRE(listOf(f.win)->hasFocus());
+    for (const wb::Key k : {wb::Key::Home, wb::Key::End, wb::Key::PageUp, wb::Key::PageDown}) key(f.ctx, f.win, k);
+    CHECK(fired == 0);
+    CHECK(listOf(f.win)->hasFocus());
+    key(f.ctx, f.win, wb::Key::Escape);
+    key(f.ctx, f.win, wb::Key::Home);  // the shortcut works
+    CHECK(fired == 1);
+}

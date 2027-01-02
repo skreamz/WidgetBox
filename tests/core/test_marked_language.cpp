@@ -247,6 +247,7 @@ MARKED_CASE(basics, "labels, buttons and ranges") {
     s.col.add<wb::Row>().add<wb::Label>(app("in a row"));
     s.col.add<wb::Grid>().add<wb::Label>(app("in a grid"));
     s.col.add<wb::FlowGrid>().add<wb::Label>(app("in a flow grid"));
+    s.col.add<wb::WrapRow>().add<wb::Label>(app("in a row that wraps"));
     s.col.add<wb::Canvas>().add<wb::Label>(app("on a canvas"));
     auto& area = s.col.add<wb::ScrollArea>();
     area.layout().preferred = wb::Size{200, 40};
@@ -845,7 +846,8 @@ constexpr NotShown kNotShown[] = {
     {"access.action_of", "read by the iOS bridge: tests/native/test_access_map.cpp"},
     {"access.invalid", "read by the iOS bridge: tests/native/test_access_map.cpp"},
     {"access.description_invalid", "read by the iOS bridge: tests/native/test_access_map.cpp"},
-    {"access.name_and_description", "read by the Android bridge: tests/native/test_access_map.cpp"},
+    {"access.name_and_description", "read by every bridge: tests/native/test_access_map.cpp"},
+    {"access.max_length", "read by the bridges of Linux, macOS, iOS and Windows: tests/native/test_access_map.cpp"},
     {"access.type.", "read by the Windows bridge: tests/native/test_access_map_desktop.cpp"},
     {"access.role.", "read by the Linux bridge: tests/native/test_access_map_desktop.cpp and test_access_atspi.cpp"},
     {"access.linux_action.", "read by the Linux bridge: tests/native/test_access_map_desktop.cpp"},

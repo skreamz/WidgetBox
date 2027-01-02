@@ -246,7 +246,8 @@ protected:
         requestAfterLayout();
     }
     void afterLayout() override {
-        if (std::exchange(endOwed_, false)) picker_->endGesture(true);
+        // Only its own session: another control's press may have ended that and opened one since.
+        if (std::exchange(endOwed_, false)) picker_->endGestureOf(*this);
     }
 
 private:
@@ -263,6 +264,8 @@ private:
                 dragging_ = false;
                 picker_->endGesture(true);
             }
+            // A lost capture's session ends now, not at the next layout, during this press.
+            if (std::exchange(endOwed_, false)) picker_->endGestureOf(*this);
             // A typed hex or channel entry is committed first, as its own session, so its blur
             // commit neither nests in the drag's session nor is dropped by it.
             picker_->flushEntries();
@@ -272,7 +275,7 @@ private:
             dragging_ = true;
             dragType_ = p.type;
             dragId_ = p.pointerId;
-            picker_->beginGesture();
+            picker_->beginGesture(*this);
             pointAt(p.pos);
             return true;
         }
@@ -612,7 +615,8 @@ ColorPicker::ColorPicker() : ownTexts_(std::make_unique<detail::OwnTextList>()) 
     texts.name(*hex_, StringId::ColorHex);
     hex_->layout().preferred.w = 96;
     hex_->layout().stretch = 1;
-    hex_->onSubmit([this](const std::string&) { commitHex(); });
+    // Enter, and the edits that no blur follows: SetText, and text dragged out without the focus.
+    hex_->onCommit([this](const std::string&) { commitHex(); });
     hex_->blurred.connect([this] {
         if (hex_->text() == hexShown_) return;
         hexCommitOwed_ = true;  // a blur may come from a removal: the commit waits for afterLayout()
@@ -789,9 +793,9 @@ bool ColorPicker::editing() const {
     return false;
 }
 
-void ColorPicker::beginGesture() {
+void ColorPicker::beginGesture(const Widget& by) {
     if (gesture_) endGesture(true);
-    gesture_ = true;
+    gesture_ = &by;
     gestureStart_ = current();
     editBegun.emit();
 }
@@ -805,7 +809,7 @@ void ColorPicker::gestureTo(const State& s) {
 
 void ColorPicker::endGesture(bool commit) {
     if (!gesture_) return;
-    gesture_ = false;
+    gesture_ = nullptr;
     std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
     if (!commit) {
@@ -814,6 +818,10 @@ void ColorPicker::endGesture(bool commit) {
         if (differs) colorChanged.emit(color_);
     }
     editEnded.emit(commit);
+}
+
+void ColorPicker::endGestureOf(const Widget& by) {
+    if (gesture_ == &by) endGesture(true);
 }
 
 void ColorPicker::channelChanged(int index, double v) {

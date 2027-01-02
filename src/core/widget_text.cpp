@@ -7,7 +7,9 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -40,6 +42,11 @@ TextOptions styledOptions(const Style& font, TextOptions o) {
 
 TextOptions multiLineOptions(const Style& font, TextOptions o) {
     o.lineHeight = font.lineHeight;
+    return o;
+}
+
+TextOptions wrappingOptions(const Context& ctx, TextOptions o) {
+    if (o.wrap && ctx.keepKoreanWords()) o.keepKoreanWords = true;
     return o;
 }
 
@@ -275,11 +282,11 @@ Rect paintShape(Painter& p, Context& ctx, const Style& deco, const TextShape& sh
     return placed;
 }
 
-void paintRun(Painter& p, const Widget& w, const Style& style, std::string_view text, Rect box, Color c,
+void paintRun(Painter& p, const Widget& w, const Style& style, float size, std::string_view text, Rect box, Color c,
               const TextOptions& o, Align h, Rect overflowClip) {
     Context* ctx = w.context();
     if (!ctx || text.empty() || !drawsText(style, c)) return;
-    paintShape(p, *ctx, style, {text, fontKeyOf(w, style), style.fontSize, styledOptions(style, o)}, c, box,
+    paintShape(p, *ctx, style, {text, fontKeyOf(w, style), size, wrappingOptions(*ctx, styledOptions(style, o))}, c, box,
                acrossIn(w, h), 0.5f, &overflowClip);
 }
 
@@ -299,6 +306,7 @@ TextShape shapeOf(const Widget& w, std::string_view text, const TextSpec& spec, 
     if (std::isnan(s.opts.maxWidth) || s.opts.maxWidth == kUnbounded) s.opts.maxWidth = boxWidth;
     if (!s.opts.wrap && !s.opts.elide && s.opts.maxLines <= 0) s.opts.maxWidth = kUnbounded;
     if (s.opts.wrap) s.opts.elide = false;
+    if (const Context* ctx = w.context()) s.opts = wrappingOptions(*ctx, s.opts);
     return s;
 }
 
@@ -312,11 +320,11 @@ Rect drawSpec(Painter& p, const Widget& w, std::string_view text, Rect box, cons
                       acrossIn(w, spec.align), alignFraction(spec.verticalAlign), overflowClip);
 }
 
-// The scale a widget's text is measured at: its window's, with no transform.
+}  // namespace
+
 float textScaleOf(const Widget& w, const Context& ctx) {
     return ctx.userScale() * (w.window() ? w.window()->dpiScale() : 1.0f);
 }
-}  // namespace
 
 bool drawsText(const Style& deco, Color fill) { return fill.a > 0 || outlineShows(deco) || shadowShows(deco); }
 
@@ -437,20 +445,32 @@ RichPlace placeRich(const Widget& w, const GlyphRun& run, std::span<const TextRu
     return place;
 }
 
+namespace {
+
+Size measureRun(const Widget& w, const Style& style, float size, std::string_view text, const TextOptions& o) {
+    Context* ctx = w.context();
+    if (!ctx) return {0, 0};
+    return ctx->textCache().measure(ctx->fonts(), text, fontKeyOf(w, style), size, textScaleOf(w, *ctx),
+                                    wrappingOptions(*ctx, styledOptions(style, o)));
+}
+
+}  // namespace
+
 Size measureText(const Widget& w, std::string_view text, const TextOptions& o) {
     return measureText(w, w.style(), text, o);
 }
 
 Size measureText(const Widget& w, const Style& font, std::string_view text, const TextOptions& o) {
-    Context* ctx = w.context();
-    if (!ctx) return {0, 0};
-    return ctx->textCache().measure(ctx->fonts(), text, fontKeyOf(w, font), font.fontSize, textScaleOf(w, *ctx),
-                                    styledOptions(font, o));
+    return measureRun(w, font, font.fontSize, text, o);
+}
+
+Size measureTextAt(const Widget& w, float size, std::string_view text, const TextOptions& o) {
+    return measureRun(w, w.style(), size, text, o);
 }
 
 void paintText(Painter& p, const Widget& w, const Style& font, std::string_view text, Rect box, Color c,
                const TextOptions& o, Align h) {
-    paintRun(p, w, font, text, box, c, o, h, box);
+    paintRun(p, w, font, font.fontSize, text, box, c, o, h, box);
 }
 
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
@@ -460,12 +480,218 @@ void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Col
 
 void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Color c, const TextOptions& o,
                Align h, Rect overflowClip) {
-    paintRun(p, w, w.style(), text, box, c, o, h, overflowClip);
+    paintRun(p, w, w.style(), w.style().fontSize, text, box, c, o, h, overflowClip);
+}
+
+void paintTextAt(Painter& p, const Widget& w, float size, std::string_view text, Rect box, Color c,
+                 const TextOptions& o, Align h, Rect overflowClip) {
+    paintRun(p, w, w.style(), size, text, box, c, o, h, overflowClip);
 }
 
 void paintText(Painter& p, const Widget& w, const Style& font, std::string_view text, Rect box, Color c,
                const TextOptions& o, Align h, Rect overflowClip) {
-    paintRun(p, w, font, text, box, c, o, h, overflowClip);
+    paintRun(p, w, font, font.fontSize, text, box, c, o, h, overflowClip);
+}
+
+namespace {
+
+constexpr float kFitStep = 0.5f;  // between two font sizes that are tried
+
+// A text laid out at one size.
+struct Laid {
+    Size size;
+    int lines = 0;  // plain text: told only with wrap and a line limit
+};
+
+struct FitTask {
+    float full = 0, least = 0;  // full > least
+    Size room;                  // with the tolerance
+    bool wrap = false;
+    int maxLines = 0;
+};
+
+// The largest size from `full` down to `least` that fits. `across(size)` is the width that the text needs at
+// `size` (wrapped: its widest piece) and `down(size)` the wrapped text in the room; each call is a layout.
+//
+// The width is settled first, then the height below it. Each takes about log2 of the number of steps, the
+// width three more at most. The answer is a size that fits, where the step above it was tried and is too big,
+// or `least`, which is not tried. It is the largest that fits as long as a smaller text is neither wider nor
+// higher than a bigger one. That holds for advances and line heights that grow with the size, rounded or not.
+// A font whose widths jump up and down between sizes may have a bigger size that fits too, further up, or a
+// piece that is too wide again at the size that the height asked for.
+template <class Across, class Down>
+float largestFitting(const FitTask& t, Across&& across, Down&& down) {
+    const int last = static_cast<int>(
+        std::clamp(std::ceil((t.full - t.least) / kFitStep - 1e-3f), 1.0f, 1.0e6f));
+    const auto sizeAt = [&](int step) { return std::max(t.full - kFitStep * static_cast<float>(step), t.least); };
+
+    int fits = 0;
+    if (const float atFull = across(t.full); !(atFull <= t.room.w)) {
+        struct Sample {
+            float size = 0, width = 0;
+        } narrow, wide{t.full, atFull};
+        int tooWide = 0;
+        fits = last;
+        for (int guesses = 3; fits - tooWide > 1;) {
+            int step = tooWide + (fits - tooWide) / 2;
+            if (guesses-- > 0) {
+                // Widths grow in a straight line, near enough: that through the two that are known.
+                const float size =
+                    narrow.size + (t.room.w - narrow.width) * (wide.size - narrow.size) / (wide.width - narrow.width);
+                if (std::isfinite(size))
+                    step = static_cast<int>(std::clamp(std::ceil((t.full - size) / kFitStep - 1e-3f),
+                                                       static_cast<float>(tooWide + 1), static_cast<float>(fits - 1)));
+            }
+            const Sample tried{sizeAt(step), across(sizeAt(step))};
+            if (tried.width <= t.room.w) {
+                fits = step;
+                narrow = tried;
+            } else {
+                tooWide = step;
+                wide = tried;
+            }
+        }
+    }
+    const auto fitsDown = [&](int step) {
+        const Laid laid = down(sizeAt(step));
+        return laid.size.h <= t.room.h && (t.maxLines <= 0 || laid.lines <= t.maxLines);
+    };
+    if (!t.wrap || fits == last || fitsDown(fits)) return sizeAt(fits);
+    int tooHigh = fits;
+    fits = last;
+    while (fits - tooHigh > 1) {
+        const int step = tooHigh + (fits - tooHigh) / 2;
+        (fitsDown(step) ? fits : tooHigh) = step;
+    }
+    return sizeAt(fits);
+}
+
+template <class T>
+void appendRaw(std::string& s, const T& v) {
+    static_assert(std::is_arithmetic_v<T> || std::is_enum_v<T>);
+    s.append(reinterpret_cast<const char*>(&v), sizeof v);
+}
+void appendText(std::string& s, std::string_view v) {
+    appendRaw(s, v.size());
+    s.append(v);
+}
+
+// Everything that the size depends on, into `key`.
+void fitKey(std::string& key, const Widget& w, FontProvider& fonts, std::span<const TextRun> runs, bool rich,
+            const TextOptions& o, float full, float least, float scale, Size room) {
+    key.clear();
+    // The layout epoch tells of another provider, which could have the address and generations of this one.
+    appendRaw(key, w.window() ? w.window()->layoutEpoch() : std::uint64_t{0});
+    appendRaw(key, fonts.fontsGeneration());
+    appendRaw(key, fonts.wordBreakerGeneration());
+    for (const float f : {full, least, scale, room.w, room.h, o.letterSpacing, o.lineHeight}) appendRaw(key, f);
+    appendRaw(key, o.maxLines);
+    appendRaw(key, o.direction);
+    for (const bool b : {rich, o.wrap, o.keepKoreanWords}) appendRaw(key, b);
+    for (const TextRun& r : runs) {
+        for (const float f : {r.size, r.inlineBox.w, r.inlineBox.h}) appendRaw(key, f);
+        appendRaw(key, r.font.weight);
+        appendRaw(key, r.font.italic);
+        appendText(key, r.font.family);
+        appendText(key, r.utf8);
+    }
+}
+
+// fittedSize of `runs`: one that is the whole text when it is not `rich`.
+float findFit(TextFit& fit, const Widget& w, Context& ctx, std::span<const TextRun> runs, bool rich, TextOptions o,
+              Size room) {
+    const Style& style = w.style();
+    const float full = style.fontSize, least = fit.least * w.fontFactor();
+    if (!(least < full) || !std::isfinite(full)) return full;
+    o = wrappingOptions(ctx, styledOptions(style, o));
+    const float scale = textScaleOf(w, ctx);
+    FontProvider& fonts = ctx.fonts();
+    fitKey(fit.next, w, fonts, runs, rich, o, full, least, scale, room);
+    if (fit.next == fit.key) return fit.size;
+
+    TextCache& cache = ctx.textCache();
+    const auto lay = [&](float size, const TextOptions& opts) -> Laid {
+        if (!rich) return {cache.measure(fonts, runs[0].utf8, runs[0].font, size, scale, opts)};
+        fit.runs.assign(runs.begin(), runs.end());
+        const float k = size / full;
+        for (TextRun& r : fit.runs) {
+            r.size *= k;
+            r.inlineBox = {r.inlineBox.w * k, r.inlineBox.h * k};
+        }
+        const auto run = cache.shapeRuns(fonts, fit.runs, scale, opts);
+        return {run->size, run->lineCount};
+    };
+    // The width that the text must have: that of its lines, or of its widest piece when it wraps.
+    TextOptions acrossOptions = o;
+    acrossOptions.elide = false;
+    acrossOptions.maxWidth = o.wrap ? 0.0f : std::numeric_limits<float>::infinity();
+    if (o.wrap) acrossOptions.maxLines = 0;
+    // All of its lines, to see whether the limit cuts some.
+    TextOptions downOptions = o;
+    downOptions.elide = false;
+    downOptions.maxLines = 0;
+
+    // What eliding allows (1/128 px, and at most the slack of fitsWidth): a box of the measured size that went
+    // through layout units may be a float ulp short.
+    const auto withSlack = [&](float v) { return v + std::min(1.0f / 128 / scale, 1e-3f * std::max(1.0f, v)); };
+    FitTask task{.full = full, .least = least, .room = {withSlack(room.w), withSlack(room.h)}, .wrap = o.wrap,
+                 .maxLines = std::max(o.maxLines, 0)};
+
+    const bool countsLines = !rich && task.wrap && task.maxLines > 0;
+    bool scaledLines = false;  // whether the provider knows TextOptions::lineHeight
+    const auto pitchAt = [&](float size, bool scaled) {
+        const float line = fonts.metricsFor(runs[0].font, size, scale).lineHeight;
+        if (!scaled) return line;
+        return static_cast<float>(
+                   std::lround(std::clamp(std::round(line * scale) * o.lineHeight, 1.0f, 1048576.0f))) / scale;
+    };
+    if (countsLines && o.lineHeight > 0 && std::isfinite(o.lineHeight)) {
+        TextOptions single = downOptions;
+        single.wrap = false;
+        const float one = cache.measure(fonts, " ", runs[0].font, full, scale, single).h;
+        scaledLines = std::fabs(one - pitchAt(full, true)) < std::fabs(one - pitchAt(full, false));
+    }
+    const auto across = [&](float size) { return lay(size, acrossOptions).size.w; };
+    const auto down = [&](float size) {
+        Laid laid = lay(size, downOptions);
+        if (countsLines) laid.lines = static_cast<int>(std::lround(laid.size.h / pitchAt(size, scaledLines)));
+        return laid;
+    };
+    const bool noRoom = !(room.w > 0) || (o.wrap && !(room.h > 0));
+    const float size = noRoom ? least : largestFitting(task, across, down);
+    fit.runs.clear();
+    std::swap(fit.key, fit.next);
+    fit.size = size;
+    return size;
+}
+
+}  // namespace
+
+bool setLeastSize(std::unique_ptr<TextFit>& fit, float least) {
+    if (!(least > 0)) least = 0;
+    if (least == (fit ? fit->least : 0.0f)) return false;
+    if (least == 0) {
+        fit.reset();
+        return true;
+    }
+    if (!fit) fit = std::make_unique<TextFit>();
+    fit->least = least;
+    return true;
+}
+
+float fittedSize(TextFit& fit, const Widget& w, std::string_view text, const TextOptions& o, Size room) {
+    Context* ctx = w.context();
+    const float full = w.style().fontSize;
+    if (!ctx || text.empty()) return full;
+    const TextRun whole{.utf8 = text, .font = fontKeyOf(w), .size = full};
+    return findFit(fit, w, *ctx, {&whole, 1}, false, o, room);
+}
+
+float fittedFactor(TextFit& fit, const Widget& w, std::span<const TextRun> runs, const TextOptions& o, Size room) {
+    Context* ctx = w.context();
+    const float full = w.style().fontSize;
+    if (!ctx || runs.empty() || !(full > 0)) return 1;
+    return findFit(fit, w, *ctx, runs, true, o, room) / full;
 }
 
 std::string singleLineText(std::string_view in) {

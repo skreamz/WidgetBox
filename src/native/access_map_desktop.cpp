@@ -82,7 +82,7 @@ UiaPatterns uiaPatterns(const AccessInfo& info) {
     p.invoke = a.has(AccessAction::Activate) && !s.checkable && !s.selectable;
     p.toggle = s.checkable;
     p.selectionItem = s.selectable;
-    p.value = a.has(AccessAction::SetText) || (!info.value.empty() && !info.range);
+    p.value = a.has(AccessAction::SetText) || !info.value.empty();
     p.rangeValue = info.range.has_value();
     p.expandCollapse = a.has(AccessAction::Expand) || a.has(AccessAction::Collapse) || s.expandable;
     p.scroll = a.has(AccessAction::ScrollForward) || a.has(AccessAction::ScrollBackward);
@@ -93,6 +93,14 @@ UiaPatterns uiaPatterns(const AccessInfo& info) {
     p.grid = info.rowCount >= 0 && info.columnCount >= 0;
     p.gridItem = info.rowIndex >= 0;
     return p;
+}
+
+UiaValueChange uiaValueChange(const AccessInfo& now, const AccessInfo* before) {
+    if (!now.range) return UiaValueChange::Text;
+    const bool textAlone = before && before->range && before->range->now == now.range->now &&
+                           editableValue(*before) != editableValue(now);
+    return textAlone && !now.actions.has(AccessAction::SetText) && uiaPatterns(now).value ? UiaValueChange::Text
+                                                                                         : UiaValueChange::Number;
 }
 
 int uiaToggleState(const AccessStates& s) {

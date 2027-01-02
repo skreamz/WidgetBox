@@ -136,6 +136,8 @@ private:
     bool waiting_ = false;   ///< held back by the stack (more than 4)
     bool hovered_ = false;   ///< the hover is on the toast or inside it
     bool pressClose_ = false;  ///< a primary press began on the close part
+    PointerType pressType_ = PointerType::Mouse;  ///< the pointer of the last primary press
+    std::uint64_t pressId_ = 0;
     double left_ = 0;        ///< seconds left (infinity: until closed)
     double due_ = 0;         ///< Context::time() when the running count ends
     TimerId timer_ = TimerId::Invalid;

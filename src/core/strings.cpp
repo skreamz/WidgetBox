@@ -487,7 +487,8 @@ constexpr std::array<Row, static_cast<std::size_t>(StringId::Count)> kTable{{
      "Read by a screen reader for a field whose value can't be accepted; {description} is its description or "
      "the reason."},
     {StringId::AccessNameAndDescription, "access.name_and_description", "{name}, {description}", "", "name description",
-     "Android, read by a screen reader for a text field: its name, then its description."},
+     "Read by a screen reader for a text field: two texts after each other. On Android its name and its description, "
+     "elsewhere its description and how long it may be."},
     {StringId::AccessTypeCell, "access.type.cell", "cell", "", "",
      "Windows, read by a screen reader: what kind of control it is, a cell of a table."},
     {StringId::AccessTypeSplitter, "access.type.splitter", "splitter", "", "",
@@ -672,6 +673,8 @@ constexpr std::array<Row, static_cast<std::size_t>(StringId::Count)> kTable{{
      "\"Hours\", and {reason} a sentence that says why."},
     {StringId::BindingNone, "binding.none", "Not set", "", "",
      "A button for a control that has no key or controller button, on a page for changing controls."},
+    {StringId::AccessMaxLength, "access.max_length", "At most {count} characters", "At most {count} character", "count",
+     "Read by a screen reader at the end of a text field's description: how long its text may be."},
 }};
 
 // Every row is there, in the order of the ids.

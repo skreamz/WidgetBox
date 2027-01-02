@@ -132,6 +132,12 @@ struct AccessInfo {
     /// that pages sideways and is laid out right to left (ScrollArea). For a bridge whose scroll
     /// gestures name a side of the screen: iOS's do. The two actions themselves go in reading order.
     bool scrollsFromRight = false;
+    /// The most characters the user may leave in a text field, counted as the user sees them
+    /// (grapheme clusters: TextField::setMaxLength, TextEdit::setMaxLength). -1: no limit, or a field
+    /// that is read-only. Android has a field for it; the bridges of the other platforms end the
+    /// description with it ("At most 12 characters", StringId::AccessMaxLength), so don't put it in
+    /// `description` yourself.
+    int maxLength = -1;
     bool operator==(const AccessInfo&) const = default;
 };
 
@@ -244,7 +250,7 @@ public:
     const AccessNode* node(AccessNodeId id);
     std::optional<AccessNodeId> hitTest(WindowId w, Vec2 windowPoint) const;  ///< innermost
     std::optional<AccessNodeId> focus() const;
-    std::string dump(WindowId w) const;  ///< one line per node: indent, role, "name", value, states
+    std::string dump(WindowId w) const;  ///< one line per node: indent, role, "name", value, max length, states
 
 private:
     /// @cond WB_INTERNAL

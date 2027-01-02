@@ -6,6 +6,7 @@
 #include <variant>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -1266,4 +1267,509 @@ TEST_CASE("a password field's double click selects all") {
     f.click(onBig);
     f.click(onBig + 2);
     CHECK(f.tf.selectedText() == "big");
+}
+
+// ---- committed ---------------------------------------------------------------------------------
+
+namespace {
+
+// Fixture, recording what it commits and submits, in order.
+struct CommitFixture : Fixture {
+    std::vector<std::string> log;
+
+    explicit CommitFixture(std::string text = {}) : Fixture(std::move(text)) {
+        tf.onCommit([this](const std::string& s) { log.push_back("commit:" + s); })
+            .onSubmit([this](const std::string& s) { log.push_back("submit:" + s); });
+    }
+    void focusField() {
+        tf.focus();
+        tf.setSelection(tf.text().size(), tf.text().size());
+        ctx.update(0);
+        REQUIRE(tf.hasFocus());
+    }
+    void leave() {
+        other.focus();
+        ctx.update(0);
+    }
+};
+
+using Log = std::vector<std::string>;
+
+}  // namespace
+
+TEST_CASE("Enter emits committed, when the text differs, and then submitted") {
+    CommitFixture f("a");
+    f.focusField();
+    f.key(Key::Enter);
+    CHECK(f.log == Log{"submit:a"});
+    f.type("b");
+    CHECK(f.log.size() == 1);
+    f.key(Key::Enter);
+    f.key(Key::Enter);
+    CHECK(f.log == Log{"submit:a", "commit:ab", "submit:ab", "submit:ab"});
+}
+
+TEST_CASE("Enter then blur commits once") {
+    CommitFixture f;
+    f.focusField();
+    f.type("x");
+    SUBCASE("the focus moved by the app") {
+        f.key(Key::Enter);
+        f.leave();
+    }
+    SUBCASE("ReturnAction::Next") {
+        f.tf.setReturnAction(wb::ReturnAction::Next);
+        f.key(Key::Enter);
+    }
+    SUBCASE("ReturnAction::Done") {
+        f.tf.setReturnAction(wb::ReturnAction::Done);
+        f.key(Key::Enter);
+    }
+    CHECK_FALSE(f.tf.hasFocus());
+    CHECK(f.log == Log{"commit:x", "submit:x"});
+}
+
+TEST_CASE("a blur commits in the update it happens in, and only once") {
+    CommitFixture f;
+    f.focusField();
+    f.type("x");
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{Key::Tab, true, false, {}});
+    f.ctx.update(0);
+    CHECK_FALSE(f.tf.hasFocus());
+    CHECK(f.log == Log{"commit:x"});
+    f.focusField();
+    f.leave();
+    CHECK(f.log.size() == 1);
+    // No user code inside the focus change itself.
+    f.focusField();
+    f.type("y");
+    f.other.focus();
+    CHECK(f.log.size() == 1);
+    f.ctx.update(0);
+    CHECK(f.log == Log{"commit:x", "commit:xy"});
+}
+
+TEST_CASE("the focus back before the layout goes on with the edit") {
+    CommitFixture f;
+    f.focusField();
+    f.type("x");
+    f.other.focus();
+    f.tf.focus();
+    f.ctx.update(0);
+    CHECK(f.log.empty());
+    f.leave();
+    CHECK(f.log == Log{"commit:x"});
+}
+
+TEST_CASE("an edit undone back to the last commit commits nothing") {
+    CommitFixture f("a");
+    f.focusField();
+    f.type("b");
+    SUBCASE("undo") { f.key(Key::Z, ctrl()); }
+    SUBCASE("Backspace") { f.key(Key::Backspace); }
+    REQUIRE(f.tf.text() == "a");
+    f.leave();
+    CHECK(f.log.empty());
+    f.focusField();
+    f.key(Key::Enter);
+    CHECK(f.log == Log{"submit:a"});
+}
+
+TEST_CASE("text set from code is no edit to commit") {
+    CommitFixture f("a");
+    f.focusField();
+    f.type("b");
+    f.tf.setText("c");
+    f.leave();
+    CHECK(f.log.empty());
+    f.focusField();
+    f.type("d");
+    f.other.focus();
+    f.tf.setText("e");  // before the blur's commit
+    f.ctx.update(0);
+    CHECK(f.log.empty());
+    f.focusField();
+    f.key(Key::Backspace);
+    f.leave();
+    CHECK(f.log == Log{"commit:"});
+}
+
+TEST_CASE("a read-only field commits nothing") {
+    CommitFixture f;
+    f.focusField();
+    f.type("x");
+    f.tf.setReadOnly(true);
+    f.key(Key::Enter);
+    f.leave();
+    CHECK(f.log == Log{"submit:x"});
+    CHECK(f.tf.text() == "x");
+}
+
+TEST_CASE("setText inside committed is the new baseline") {
+    CommitFixture f;
+    f.tf.onCommit([&](const std::string& s) { f.tf.setText("[" + s + "]"); });
+    f.focusField();
+    f.type("x");
+    SUBCASE("Enter, and submitted has the new text") {
+        f.key(Key::Enter);
+        CHECK(f.log == Log{"commit:x", "submit:[x]"});
+        f.leave();
+        CHECK(f.log.size() == 2);
+    }
+    SUBCASE("blur") {
+        f.leave();
+        f.focusField();
+        f.leave();
+        CHECK(f.log == Log{"commit:x"});
+    }
+    CHECK(f.tf.text() == "[x]");
+}
+
+TEST_CASE("committed may remove the field, and submitted then doesn't fire") {
+    enum class End { Enter, DirectEnter, Blur };
+    for (const bool parent : {false, true})
+        for (const End end : {End::Enter, End::DirectEnter, End::Blur}) {
+            CAPTURE(parent);
+            CAPTURE(static_cast<int>(end));
+            CommitFixture f;
+            bool gone = false;
+            f.tf.destroyed.connect([&] { gone = true; });
+            f.tf.onCommit([&](const std::string&) {
+                if (parent) f.col.remove();
+                else f.tf.remove();
+            });
+            f.focusField();
+            f.type("x");
+            switch (end) {
+            case End::Enter: f.key(Key::Enter); break;
+            case End::DirectEnter: f.tf.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}}); break;
+            case End::Blur:
+                f.win.clearFocus();
+                f.ctx.update(0);
+                break;
+            }
+            CHECK(gone);
+            CHECK(f.log == Log{"commit:x"});
+            f.ctx.update(0);
+        }
+}
+
+TEST_CASE("committed may hide or disable the field") {
+    CommitFixture f;
+    SUBCASE("hide") {
+        f.tf.onCommit([&](const std::string&) { f.tf.setVisible(false); });
+    }
+    SUBCASE("disable") {
+        f.tf.onCommit([&](const std::string&) { f.tf.setEnabled(false); });
+    }
+    f.focusField();
+    f.type("x");
+    f.key(Key::Enter);
+    f.ctx.update(0);
+    CHECK_FALSE(f.tf.hasFocus());
+    CHECK(f.log == Log{"commit:x", "submit:x"});
+}
+
+TEST_CASE("a field that is removed while focused commits nothing") {
+    CommitFixture f;
+    f.focusField();
+    f.type("x");
+    f.tf.remove();
+    f.ctx.update(0);
+    CHECK(f.log.empty());
+}
+
+TEST_CASE("an edit without the focus commits in the next update") {
+    CommitFixture f("a");
+    f.platform.clipboard = "b";
+    f.tf.paste();
+    CHECK(f.log.empty());
+    f.ctx.update(0);
+    CHECK(f.log == Log{"commit:ab"});
+    f.tf.undo();
+    f.tf.redo();
+    f.ctx.update(0);
+    CHECK(f.log.size() == 1);
+}
+
+TEST_CASE("setText inside changed is part of the edit, and the tidied text commits") {
+    CommitFixture f;
+    f.tf.onChange([&](const std::string& s) {
+        std::string upper = s;
+        for (char& c : upper)
+            if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
+        f.tf.setText(upper);
+    });
+    SUBCASE("Enter, then blur") {
+        f.focusField();
+        f.type("ab");
+        f.type("c");
+        f.key(Key::Enter);
+        f.leave();
+        CHECK(f.log == Log{"commit:ABC", "submit:ABC"});
+    }
+    SUBCASE("blur") {
+        f.focusField();
+        f.type("ab");
+        f.leave();
+        CHECK(f.log == Log{"commit:AB"});
+    }
+    SUBCASE("tidied back to the last commit") {
+        f.tf.setText("A");
+        f.focusField();
+        f.key(Key::Backspace);
+        f.type("a");
+        REQUIRE(f.tf.text() == "A");
+        f.leave();
+        CHECK(f.log.empty());
+    }
+    SUBCASE("without the focus") {
+        f.platform.clipboard = "ab";
+        f.tf.paste();
+        f.ctx.update(0);
+        CHECK(f.log == Log{"commit:AB"});
+    }
+    SUBCASE("setText afterwards is the baseline again") {
+        f.focusField();
+        f.type("ab");
+        f.tf.setText("X");
+        f.leave();
+        CHECK(f.log.empty());
+    }
+}
+
+TEST_CASE("setText inside changed after the handler took the focus away still commits") {
+    CommitFixture f("A");
+    f.focusField();
+    f.key(Key::Backspace);
+    f.tf.onChange([&](const std::string&) {
+        f.win.clearFocus();  // the text is the baseline here
+        f.tf.setText("B");
+    });
+    f.type("A");
+    f.ctx.update(0);
+    CHECK(f.log == Log{"commit:B"});
+}
+
+TEST_CASE("setText inside changed: an edit command in the handler, which emits changed again") {
+    CommitFixture f("a");
+    f.platform.clipboard = "!";
+    bool nested = false;
+    bool undoes = false;
+    SUBCASE("paste") {}
+    SUBCASE("undo") { undoes = true; }
+    f.tf.onChange([&](const std::string&) {
+        if (nested) return;
+        nested = true;
+        if (undoes) f.tf.undo();
+        else f.tf.paste();
+        f.tf.setText("tidy");  // after the inner changed, still in the outer one
+    });
+    f.focusField();
+    f.type("b");
+    CHECK(f.changes.size() == 2);
+    f.key(Key::Enter);
+    CHECK(f.log == Log{"commit:tidy", "submit:tidy"});
+    f.tf.setText("z");  // outside: the baseline
+    f.leave();
+    CHECK(f.log.size() == 2);
+}
+
+TEST_CASE("setText inside a committed or submitted that a changed handler causes is the baseline") {
+    CommitFixture f;
+    bool inSubmit = false;
+    SUBCASE("committed") {}
+    SUBCASE("submitted") { inSubmit = true; }
+    bool entered = false;
+    f.tf.onChange([&](const std::string&) {
+        if (!std::exchange(entered, true)) f.tf.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}});
+    });
+    const auto clear = [&](const std::string&) { f.tf.setText("done"); };
+    if (inSubmit) f.tf.onSubmit(clear);
+    else f.tf.onCommit(clear);
+    f.focusField();
+    f.type("x");
+    REQUIRE(f.tf.text() == "done");
+    const std::size_t before = f.log.size();
+    f.leave();
+    CHECK(f.log.size() == before);
+}
+
+TEST_CASE("a changed handler that throws leaves setText the baseline afterwards") {
+    CommitFixture f;
+    bool throws = true;
+    f.tf.onChange([&](const std::string&) {
+        if (throws) throw std::runtime_error("changed");
+    });
+    f.focusField();
+    CHECK_THROWS_AS(f.tf.handleEvent(wb::TextInputEvent{"x"}), std::runtime_error);
+    throws = false;
+    f.tf.setText("code");
+    f.leave();
+    CHECK(f.log.empty());
+}
+
+TEST_CASE("a changed handler may set the text and remove the field") {
+    for (const bool direct : {false, true}) {
+        CAPTURE(direct);
+        CommitFixture f;
+        bool gone = false;
+        f.tf.destroyed.connect([&] { gone = true; });
+        f.tf.onChange([&](const std::string&) {
+            f.tf.setText("tidy");
+            f.tf.remove();
+        });
+        f.focusField();
+        if (direct) f.tf.handleEvent(wb::TextInputEvent{"x"});
+        else f.type("x");
+        f.ctx.update(0);
+        CHECK(gone);
+        CHECK(f.log.empty());
+    }
+}
+
+TEST_CASE("another field's setText inside changed is that field's baseline") {
+    CommitFixture f;
+    auto& copy = f.col.add<wb::TextField>();
+    int commits = 0;
+    copy.onCommit([&](const std::string&) { ++commits; });
+    f.tf.onChange([&](const std::string& s) { copy.setText(s); });
+    f.focusField();
+    f.type("x");
+    copy.focus();
+    f.ctx.update(0);
+    f.leave();
+    CHECK(copy.text() == "x");
+    CHECK(commits == 0);
+    CHECK(f.log == Log{"commit:x"});
+}
+
+TEST_CASE("setText inside rejected keeps an edit that is not committed, and is the baseline without one") {
+    CommitFixture f("a");
+    f.tf.setMaxLength(3);
+    std::string tidy = "tidy";
+    f.tf.rejected.connect([&] { f.tf.setText(tidy); });
+    f.focusField();
+    Log want;
+    SUBCASE("a trimmed paste") {
+        f.platform.clipboard = "bcd";
+        f.key(Key::V, ctrl());
+        REQUIRE(f.changes == Log{"abc"});
+        want = {"commit:tidy"};
+    }
+    SUBCASE("refused, after typing that is not committed") {
+        f.type("b");
+        f.type("c");
+        f.type("d");
+        want = {"commit:tidy"};
+    }
+    SUBCASE("tidied back to the last commit") {
+        tidy = "a";
+        f.type("b");
+        f.type("c");
+        f.type("d");
+    }
+    SUBCASE("refused on a field the user has not changed") {
+        f.tf.setText("abc");
+        f.type("d");
+    }
+    SUBCASE("refused after a commit") {
+        f.type("b");
+        f.type("c");
+        f.key(Key::Enter);
+        f.log.clear();
+        f.type("d");
+    }
+    REQUIRE(f.tf.text() == tidy);
+    f.leave();
+    CHECK(f.log == want);
+}
+
+TEST_CASE("setText inside rejected, for an edit without the focus") {
+    CommitFixture f("abc");
+    f.tf.setMaxLength(3);
+    f.tf.rejected.connect([&] { f.tf.setText("tidy"); });
+    SUBCASE("refused: nothing of the user's") {
+        f.platform.clipboard = "d";
+        f.tf.paste();
+        f.ctx.update(0);
+        CHECK(f.log.empty());
+    }
+    SUBCASE("trimmed") {
+        f.platform.clipboard = "xyzw";
+        f.tf.selectAll();
+        f.tf.paste();
+        f.ctx.update(0);
+        CHECK(f.log == Log{"commit:tidy"});
+    }
+    CHECK(f.tf.text() == "tidy");
+}
+
+TEST_CASE("setText in the feedback before rejected is the baseline") {
+    CommitFixture f("a");
+    f.tf.setMaxLength(2);
+    const wb::ScopedConnection c = f.ctx.feedback.connect([&](wb::UiFeedback kind, wb::Widget*) {
+        if (kind == wb::UiFeedback::Error) f.tf.setText("x");
+    });
+    f.focusField();
+    f.type("b");
+    f.type("c");
+    REQUIRE(f.tf.text() == "x");
+    f.leave();
+    CHECK(f.log.empty());
+}
+
+TEST_CASE("a rejected edit inside changed: setText is still part of the outer edit") {
+    CommitFixture f("a");
+    f.tf.setMaxLength(2);
+    f.platform.clipboard = "zzz";
+    bool once = false;
+    f.tf.onChange([&](const std::string&) {
+        if (std::exchange(once, true)) return;
+        f.tf.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}});  // now nothing is uncommitted
+        f.tf.paste();                                                 // full: refused
+    });
+    f.tf.rejected.connect([&] { f.tf.setText("q"); });
+    f.focusField();
+    f.type("b");
+    REQUIRE(f.tf.text() == "q");
+    f.leave();
+    CHECK(f.log == Log{"commit:ab", "submit:ab", "commit:q"});
+}
+
+TEST_CASE("a rejected handler that throws leaves setText the baseline afterwards") {
+    CommitFixture f("a");
+    f.tf.setMaxLength(2);
+    bool throws = true;
+    f.tf.rejected.connect([&] {
+        if (throws) throw std::runtime_error("rejected");
+    });
+    f.focusField();
+    f.type("b");
+    CHECK_THROWS_AS(f.tf.handleEvent(wb::TextInputEvent{"c"}), std::runtime_error);
+    throws = false;
+    f.tf.setText("x");
+    f.leave();
+    CHECK(f.log.empty());
+}
+
+TEST_CASE("a rejected handler may set the text and remove the field") {
+    for (const bool direct : {false, true}) {
+        CAPTURE(direct);
+        CommitFixture f("a");
+        f.tf.setMaxLength(2);
+        bool gone = false;
+        f.tf.destroyed.connect([&] { gone = true; });
+        f.tf.rejected.connect([&] {
+            f.tf.setText("x");
+            f.tf.remove();
+        });
+        f.focusField();
+        f.type("b");
+        if (direct) f.tf.handleEvent(wb::TextInputEvent{"c"});
+        else f.type("c");
+        f.ctx.update(0);
+        CHECK(gone);
+        CHECK(f.log.empty());
+    }
 }

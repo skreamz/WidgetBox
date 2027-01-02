@@ -136,6 +136,94 @@ TEST_CASE("a NumberField measures 64 wide plus its prefix and padding") {
     CHECK(f.label.target() == &f.nf);
 }
 
+TEST_CASE("a NumberField keeps room for its suffix at the end") {
+    Fixture f;
+    CHECK(f.nf.suffix().empty());
+    CHECK(&f.nf.setSuffix("px") == &f.nf);
+    CHECK(f.nf.suffix() == "px");
+    f.ctx.update(0);
+    // The suffix (2 * 8.4) and the suffix part's left padding (6) are reserved.
+    CHECK(f.nf.bounds().w == doctest::Approx(80 + 16.8 + 6));
+    CHECK(f.nf.bounds().h == doctest::Approx(16.8 + 12));
+    CHECK(f.nf.textInputArea()->rect.x == doctest::Approx(8));
+    CHECK(f.nf.textInputArea()->rect.w == doctest::Approx(64));
+    f.nf.setPrefix("X");
+    f.ctx.update(0);
+    CHECK(f.nf.bounds().w == doctest::Approx(80 + 8.4 + 6 + 16.8 + 6));
+    CHECK(f.nf.textInputArea()->rect.x == doctest::Approx(8 + 8.4 + 6));
+    CHECK(f.nf.textInputArea()->rect.w == doctest::Approx(64));
+    f.nf.setPrefix("").setSuffix("");
+    f.ctx.update(0);
+    CHECK(f.nf.bounds().w == doctest::Approx(80));
+}
+
+TEST_CASE("a NumberField's suffix is no part of its text") {
+    Fixture f;
+    f.ctx.setAppleModifiers(false);  // Ctrl is Primary
+    f.nf.setValue(5).setSuffix("percent");
+    f.ctx.update(0);
+    CHECK(f.nf.text() == "5");
+    CHECK(f.nf.value() == 5);
+    f.click(f.at());
+    REQUIRE(f.nf.hasFocus());
+    f.key(Key::A, {.ctrl = true});
+    CHECK(f.nf.selectedText() == "5");
+    f.key(Key::C, {.ctrl = true});
+    CHECK(f.platform.clipboard == "5");
+    // Its own word typed over the selection is filtered as without a suffix, and is no number.
+    f.type("percent");
+    CHECK(f.nf.text() == "ee");
+    CHECK(f.nf.suffix() == "percent");
+    f.key(Key::Enter);
+    CHECK(f.nf.text() == "5");
+    CHECK(f.rec.values.empty());
+    f.nf.selectAll();
+    f.type("7");
+    CHECK(f.nf.text() == "7");
+    f.key(Key::Enter);
+    CHECK(f.nf.value() == 7);
+    // A number pasted with its unit keeps the number.
+    f.nf.setSuffix("px");
+    f.platform.clipboard = "12 px";
+    f.nf.selectAll();
+    f.key(Key::V, {.ctrl = true});
+    f.key(Key::Enter);
+    CHECK(f.nf.value() == 12);
+    CHECK(f.nf.text() == "12");
+    CHECK(f.nf.suffix() == "px");
+}
+
+TEST_CASE("a NumberField is scrubbed and clicked on its suffix as elsewhere") {
+    Fixture f;
+    f.nf.setStep(1).setValue(10).setSuffix("px");
+    f.ctx.update(0);
+    const wb::Vec2 on{f.nf.bounds().x + f.nf.bounds().w - 8 - 4, f.nf.bounds().center().y};
+    f.ptr(PointerAction::Down, on);
+    f.ptr(PointerAction::Move, {on.x + 8, on.y});
+    f.ptr(PointerAction::Up, {on.x + 8, on.y});
+    CHECK(f.nf.value() == 12);  // step 1: 0.25 per unit
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    f.ctx.update(1);
+    f.click(on);
+    CHECK(f.nf.hasFocus());
+    CHECK(f.nf.selectedText() == "12");
+}
+
+TEST_CASE("a suffix set while typing keeps the caret in the text box") {
+    Fixture f;
+    f.nf.layout().preferred.w = 80;
+    f.ctx.update(0);
+    f.click(f.at());
+    f.type("1234567");  // 58.8 of the 64
+    f.nf.setSuffix("px");
+    f.ctx.update(0);
+    CHECK(f.nf.text() == "1234567");
+    const auto area = f.nf.textInputArea();
+    CHECK(area->rect.w == doctest::Approx(64 - 16.8 - 6));
+    CHECK(area->cursorX >= 0);
+    CHECK(area->cursorX <= area->rect.w);
+}
+
 TEST_CASE("dragging the field scrubs and a click without dragging starts typing") {
     Fixture f;
     f.nf.setRange(0, 100).setValue(50).setStep(0);
@@ -485,6 +573,13 @@ TEST_CASE("the fill part follows the value's fraction") {
     REQUIRE(rects.size() == 1);
     CHECK(rects[0].x == doctest::Approx(8).epsilon(0.1));
     CHECK(rects[0].w == doctest::Approx(16).epsilon(0.1));  // a quarter of the 64-wide text box
+    // Beside a prefix and a suffix it keeps to the text box.
+    f.nf.setPrefix("X").setSuffix("px").setValue(10);
+    f.ctx.update(0);
+    rects = solidRects(f.ctx.paintWindow(f.win), fill);
+    REQUIRE(rects.size() == 1);
+    CHECK(rects[0].x == doctest::Approx(8 + 8.4 + 6).epsilon(0.1));
+    CHECK(rects[0].w == doctest::Approx(64).epsilon(0.02));
     // Unbounded: no fill.
     f.nf.setRange(0, std::numeric_limits<double>::infinity());
     f.ctx.update(0);
@@ -978,4 +1073,261 @@ TEST_CASE("a double click on a NumberField without focus keeps the whole number 
             CHECK(f.nf.selectedText().empty());
         }
     }
+}
+
+TEST_CASE("a NumberField emits committed after its session, for a typed entry that changed the value") {
+    Fixture f;
+    std::vector<std::string> log;
+    f.nf.onEditBegun([&] { log.push_back("begun"); })
+        .onValueChanged([&](double) { log.push_back("value"); })
+        .onEditEnded([&](bool) { log.push_back("ended"); })
+        .onCommit([&](const std::string& s) { log.push_back("commit:" + s); })
+        .onSubmit([&](const std::string& s) { log.push_back("submit:" + s); });
+    const auto enter = [&](const char* s) {
+        f.nf.focus();
+        f.nf.selectAll();
+        f.type(s);
+    };
+    SUBCASE("Enter, then blur") {
+        enter("1+2");
+        f.key(Key::Enter);
+        f.other.focus();
+        f.ctx.update(0);
+        CHECK(log == std::vector<std::string>{"begun", "value", "ended", "commit:3", "submit:3"});
+    }
+    SUBCASE("blur") {
+        enter("1+2");
+        f.other.focus();
+        f.ctx.update(0);
+        CHECK(log == std::vector<std::string>{"begun", "value", "ended", "commit:3"});
+    }
+    SUBCASE("the same value in other words, and no number") {
+        enter("0+0");
+        f.key(Key::Enter);
+        enter("1+");
+        f.key(Key::Enter);
+        CHECK(log == std::vector<std::string>{"submit:0", "submit:0"});
+    }
+    SUBCASE("the value an entry shows, set meanwhile") {
+        enter("7");
+        f.nf.setValue(7);
+        f.other.focus();
+        f.ctx.update(0);
+        CHECK(log.empty());
+    }
+    SUBCASE("steps and scrubs") {
+        f.nf.focus();
+        f.key(Key::Up);
+        f.other.focus();
+        f.ctx.update(0);
+        f.nf.beginScrub();
+        f.nf.scrubBy(500, {});
+        f.nf.endScrub(true);
+        f.ctx.update(0);
+        CHECK(log == std::vector<std::string>{"begun", "value", "ended", "begun", "value", "ended"});
+    }
+    SUBCASE("removed by editEnded") {
+        f.nf.onEditEnded([&](bool) { f.nf.remove(); });
+        enter("4");
+        SUBCASE("through the window") { f.key(Key::Enter); }
+        SUBCASE("through a direct call") { f.nf.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}}); }
+        CHECK(log == std::vector<std::string>{"begun", "value", "ended"});
+    }
+    SUBCASE("removed by committed") {
+        f.nf.onCommit([&](const std::string&) { f.nf.remove(); });
+        enter("4");
+        f.key(Key::Enter);
+        CHECK(log == std::vector<std::string>{"begun", "value", "ended", "commit:4"});
+    }
+}
+
+TEST_CASE("setText inside a NumberField's changed keeps its entry rules") {
+    Fixture f;
+    std::vector<std::string> commits;
+    f.nf.onCommit([&](const std::string& s) { commits.push_back(s); });
+    const auto enter = [&](const char* s) {
+        f.nf.focus();
+        f.nf.selectAll();
+        f.type(s);
+        f.key(Key::Enter);
+    };
+    SUBCASE("another value: the entry stays, and commits against it") {
+        f.nf.onChange([&](const std::string&) { f.nf.setText("10"); });
+        enter("12");
+        CHECK(f.nf.value() == 12);
+        CHECK(commits == std::vector<std::string>{"12"});
+    }
+    SUBCASE("through a TextField: a typed entry") {
+        f.nf.onChange([&](const std::string&) { static_cast<wb::TextField&>(f.nf).setText("10"); });
+        enter("12");
+        CHECK(f.nf.value() == 10);
+        CHECK(commits == std::vector<std::string>{"10"});
+    }
+    SUBCASE("the entry's own value: setText has set it, so nothing is left to commit") {
+        f.nf.onChange([&](const std::string& s) { f.nf.setText(s); });
+        enter("12");
+        CHECK(f.nf.value() == 12);
+        CHECK(commits.empty());
+        CHECK(f.rec.begun == 0);
+    }
+}
+
+TEST_CASE("a NumberField removed by an owed editEnded does not commit the entry a blur left") {
+    Fixture f;
+    bool removes = false;
+    SUBCASE("removed") { removes = true; }
+    SUBCASE("kept") {}
+    f.nf.onEditEnded([&](bool) {
+        if (removes) f.nf.remove();
+    });
+    f.nf.focus();
+    f.ctx.update(0);
+    f.ptr(PointerAction::Down, f.labelAt());
+    f.ptr(PointerAction::Move, f.labelAt(20));
+    REQUIRE(f.rec.begun == 1);
+    f.nf.selectAll();
+    f.type("77");
+    REQUIRE(f.nf.text() == "77");
+    f.label.setVisible(false);  // its scrub's end is owed
+    f.other.focus();            // and the entry's commit
+    REQUIRE(f.rec.ended.empty());
+    f.ctx.update(0);
+    CHECK(f.rec.begun == (removes ? 1 : 2));
+    CHECK(f.rec.ended.size() == (removes ? 1u : 2u));
+    f.ctx.update(0);
+}
+
+TEST_CASE("setText inside a NumberField's rejected keeps its entry rules") {
+    Fixture f;
+    std::vector<std::string> commits;
+    f.nf.onCommit([&](const std::string& s) { commits.push_back(s); });
+    f.nf.rejected.connect([&] { f.nf.setText("10"); });
+    f.nf.focus();
+    f.nf.selectAll();
+    SUBCASE("an entry goes on, and commits against the value set") {
+        f.type("12");
+        f.type("x");
+        CHECK(f.nf.text() == "12");
+        f.key(Key::Enter);
+        CHECK(commits == std::vector<std::string>{"12"});
+    }
+    SUBCASE("no entry") {
+        f.type("x");
+        f.key(Key::Enter);
+        CHECK(f.nf.value() == 10);
+        CHECK(commits.empty());
+    }
+}
+
+TEST_CASE("a scrub that starts in the frame of a lost release ends the old one at its press") {
+    for (const bool onLabel : {false, true})
+        for (const int what : {0, 1, 2, 3}) {  // the editEnded handler: nothing, disables, hides, removes
+            CAPTURE(onLabel);
+            CAPTURE(what);
+            Fixture f;
+            f.nf.setStep(1).setValue(10);
+            bool gone = false, armed = true;
+            f.nf.destroyed.connect([&gone] { gone = true; });
+            f.nf.onEditEnded([&, what](bool) {
+                if (!std::exchange(armed, false)) return;
+                if (what == 1) f.nf.setEnabled(false);
+                if (what == 2) f.nf.setVisible(false, wb::Transition::Immediate);
+                if (what == 3) f.nf.remove(wb::Transition::Immediate);
+            });
+            const auto at = [&](float dx) { return onLabel ? f.labelAt(dx) : f.at(dx); };
+            const wb::Vec2 from = at(0), to = at(8);
+            f.ptr(PointerAction::Down, from);
+            f.ptr(PointerAction::Move, to);
+            REQUIRE(f.rec.begun == 1);
+            // No Up. The next press and its drag come in one update.
+            f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Down, PointerType::Mouse, from});
+            f.ctx.queueEvent(f.win.id(), wb::PointerEvent{PointerAction::Move, PointerType::Mouse, to});
+            f.ctx.update(0);
+            CHECK(f.rec.ended == std::vector<bool>{true});
+            CHECK(gone == (what == 3));
+            CHECK(f.rec.begun == (what == 0 ? 2 : 1));
+            if (gone) continue;
+            CHECK(f.nf.editing() == (what == 0));
+            f.ptr(PointerAction::Up, to);
+            if (what == 0) CHECK(f.rec.ended == std::vector<bool>{true, true});
+            // It scrubs again afterwards.
+            f.nf.setEnabled(true);
+            f.nf.setVisible(true, wb::Transition::Immediate);
+            f.ctx.update(1);
+            const int begun = f.rec.begun;
+            f.ptr(PointerAction::Down, at(0));
+            f.ptr(PointerAction::Move, at(8));
+            f.ptr(PointerAction::Up, at(8));
+            CHECK(f.rec.begun == begun + 1);
+            CHECK_FALSE(f.nf.editing());
+        }
+}
+
+TEST_CASE("beginScrub starts nothing when the end it owes disables the field") {
+    Fixture f;
+    f.nf.setStep(1).setValue(10);
+    f.nf.onEditEnded([&f](bool) { f.nf.setEnabled(false); });
+    f.ptr(PointerAction::Down, f.labelAt());
+    f.ptr(PointerAction::Move, f.labelAt(8));
+    f.label.setVisible(false, wb::Transition::Immediate);  // the capture goes: the end is owed
+    f.nf.beginScrub();                                    // a host's own handle
+    CHECK(f.rec.ended == std::vector<bool>{true});
+    CHECK(f.rec.begun == 1);
+    CHECK_FALSE(f.nf.editing());
+}
+
+// Nothing around a direct call makes a removal wait, so these are for the ASan run above all.
+TEST_CASE("a NumberField may be removed by the handlers of an event that a host sends itself") {
+    Fixture f;
+    f.nf.setStep(1).setValue(10);
+    bool gone = false;
+    f.nf.destroyed.connect([&gone] { gone = true; });
+    const auto ptr = [](PointerAction a, wb::Vec2 p) { return wb::PointerEvent{a, PointerType::Mouse, p}; };
+    const auto removeAtEnd = [&f] { f.nf.onEditEnded([&f](bool) { f.nf.remove(); }); };
+    SUBCASE("a step") {
+        removeAtEnd();
+        f.nf.focus();
+        CHECK(f.nf.handleEvent(wb::KeyEvent{Key::Up, true, false, {}}));
+    }
+    SUBCASE("the end of a composition") {
+        f.nf.focus();
+        f.ctx.queueEvent(f.win.id(), wb::TextEditingEvent{"5", -1, -1});
+        f.ctx.update(0);
+        f.nf.changed.connect([&f](const std::string&) { f.nf.remove(); });
+        f.nf.handleEvent(wb::TextInputEvent{"5"});
+    }
+    SUBCASE("the release of a scrub") {
+        removeAtEnd();
+        f.nf.handleEvent(ptr(PointerAction::Down, f.at()));
+        f.nf.handleEvent(ptr(PointerAction::Move, f.at(8)));
+        REQUIRE(f.nf.editing());
+        f.nf.handleEvent(ptr(PointerAction::Up, f.at(8)));
+    }
+    SUBCASE("a scrub that is cancelled") {
+        f.nf.beginScrub();
+        f.nf.scrubBy(100, {});
+        f.nf.onValueChanged([&f](double) { f.nf.remove(); });
+        f.nf.endScrub(false);
+        CHECK(f.rec.ended == std::vector<bool>{false});
+    }
+    SUBCASE("a press that ends a lost scrub") {
+        removeAtEnd();
+        f.ptr(PointerAction::Down, f.at());
+        f.ptr(PointerAction::Move, f.at(8));
+        f.nf.setEnabled(false);  // the capture goes, and the end is owed
+        f.nf.setEnabled(true);
+        f.nf.handleEvent(ptr(PointerAction::Down, f.at()));
+    }
+    SUBCASE("a press on its label that ends a lost scrub") {
+        f.nf.onEditEnded([&f](bool) {
+            f.nf.remove();
+            f.label.remove();
+        });
+        f.ptr(PointerAction::Down, f.labelAt());
+        f.ptr(PointerAction::Move, f.labelAt(8));
+        f.label.setEnabled(false);
+        f.label.setEnabled(true);
+        f.label.handleEvent(ptr(PointerAction::Down, f.labelAt()));
+    }
+    CHECK(gone);
 }

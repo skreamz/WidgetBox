@@ -26,6 +26,8 @@ namespace {
 struct Texts : wb::ListModel {
     std::vector<std::string> texts;
     std::function<void(std::size_t)> onRead;
+    bool someOff = false;  // every third row is disabled
+    bool enabled(std::size_t row) const override { return !someOff || row % 3 != 0; }
     explicit Texts(bool longer, std::size_t n = 400) {
         for (std::size_t i = 0; i < n; ++i)
             texts.push_back((longer ? std::string(20 + i % 7 * 10, 'x') : std::string("row ")) + std::to_string(i));
@@ -208,5 +210,26 @@ TEST_CASE("a bind that throws costs the scroll its kept storage at most once") {
                 CHECK(it->text() == rig.model->texts[i]);
             }
         CHECK(bound >= 10);
+    }
+}
+
+TEST_CASE("a scroll with disabled rows allocates nothing") {
+    for (const Kind kind : kKinds) {
+        CAPTURE(static_cast<int>(kind));
+        Rig rig(kind, true);
+        if (rig.store) {
+            for (std::size_t i = 0; i < rig.store->childCount(wb::kRootItem); i += 3)
+                rig.store->setEnabled(rig.store->child(wb::kRootItem, i), false);
+        } else {
+            rig.model->someOff = true;
+            rig.model->rowsChanged.emit(0, rig.model->rowCount());
+        }
+        rig.ctx.update(0);
+        rig.warmUp();
+        std::size_t off = 0;
+        for (std::size_t i = 0; i < 6; ++i) off += rig.view->itemEnabled(i) ? 0u : 1u;
+        CHECK(off == 2);
+        const std::size_t used = rig.scroll();
+        CHECK(used == 0);
     }
 }

@@ -425,6 +425,7 @@ void AutoIndentPlugin::detached(TextEdit&) {
 bool AutoIndentPlugin::keyDown(TextEdit& te, const KeyEvent& k) {
     Impl& p = *impl_;
     if (k.key != Key::Enter || k.mods.ctrl || k.mods.alt || k.mods.super || te.readOnly() || !p.lexer) return false;
+    if (te.enterSubmits() && !k.mods.shift) return false;  // it starts no line: the TextEdit submits
     p.watch(te);
     const Lexer& lexer = *p.lexer;
     const TextDocument& doc = te.document();
