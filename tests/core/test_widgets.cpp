@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -9,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "fit_grid.hpp"
 #include "test_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/font.hpp"
@@ -697,6 +699,13 @@ struct Shrinking {
     }
 };
 
+// The layouts that finding a size between these may take: for the width and for the height each the halvings of
+// the steps and one at the start, and three guesses.
+int mostLayouts(float full, float least) {
+    const auto steps = static_cast<unsigned>(std::lround((full - least) * 2));
+    return 2 * (static_cast<int>(std::bit_width(steps)) + 1) + 3;
+}
+
 bool sameDrawing(const wb::DrawList& a, const wb::DrawList& b) {
     if (a.vertices.size() != b.vertices.size() || a.commands.size() != b.commands.size()) return false;
     for (std::size_t i = 0; i < a.vertices.size(); ++i)
@@ -949,7 +958,7 @@ TEST_CASE("the size depends on the box alone, not on the one before") {
     }
 }
 
-TEST_CASE("finding the size takes at most 8 layouts and finds the largest") {
+TEST_CASE("finding the size takes few layouts and finds the largest") {
     const std::string text = "some words and an extraordinary one that wrap on a few lines";
     for (const int maxLines : {0, 3})
         for (const bool wrap : {false, true})
@@ -969,7 +978,7 @@ TEST_CASE("finding the size takes at most 8 layouts and finds the largest") {
                         s.ctx.textCache().clear();
                         s.font.layouts = 0;
                         const float got = s.size();
-                        CHECK(s.font.layouts <= 9);  // and the one it is drawn from
+                        CHECK(s.font.layouts <= mostLayouts(22, 6) + 1);  // and the one it is drawn from
                         // By trying every size.
                         wb::MonoTestFont plain;
                         float want = 6;
@@ -990,7 +999,7 @@ TEST_CASE("finding the size takes at most 8 layouts and finds the largest") {
                     }
 }
 
-TEST_CASE("a very large text finds its size within 8 layouts too") {
+TEST_CASE("a very large text finds its size in few layouts too") {
     for (const bool wrap : {false, true}) {
         CAPTURE(wrap);
         Shrinking s("aaaa aaaa aaaa aaaa", 8);
@@ -1001,7 +1010,7 @@ TEST_CASE("a very large text finds its size within 8 layouts too") {
         s.ctx.textCache().clear();
         s.font.layouts = 0;
         CHECK(s.size() == doctest::Approx(wrap ? 19 : 20));
-        CHECK(s.font.layouts <= 9);
+        CHECK(s.font.layouts <= mostLayouts(300, 8) + 1);
     }
 }
 
@@ -1024,4 +1033,18 @@ TEST_CASE("an outline and a shadow keep their sizes on a smaller text") {
     CHECK(dl.vertices[0].pos.x - dl.vertices[40].pos.x == doctest::Approx(3));
     CHECK(dl.vertices[0].pos.y - dl.vertices[40].pos.y == doctest::Approx(4));
     CHECK(s.size() == doctest::Approx(10));
+}
+
+TEST_CASE("a wrapped text has the largest size that fits in every box of a grid") {
+    Shrinking s("a");
+    s.l.setWrap(true);
+    wb::test::checkFitGrids(s.ctx, s.l);
+}
+
+TEST_CASE("a word in a box a pixel higher is not suddenly tiny") {
+    Shrinking s("Victory", 12);
+    s.l.setWrap(true).setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = 48});
+    for (const auto& [height, size] : {std::pair{32.f, 26.5f}, std::pair{33.f, 27.5f}, std::pair{34.f, 28.f},
+                                       std::pair{35.f, 29.f}})
+        CHECK(s.sizeIn(200, height) == doctest::Approx(size));
 }

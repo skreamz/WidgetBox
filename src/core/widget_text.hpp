@@ -143,11 +143,14 @@ bool setLeastSize(std::unique_ptr<TextFit>& fit, float least);
 // The font size to draw `text` at in `room`: the style's when it fits, else the largest one that does, in
 // steps of 0.5 down to the least size, which is the answer too when nothing fits. `o` are the options that
 // paintText gets. Without wrap a text fits when its lines are within the width; with it, when they are
-// within the height and o.maxLines and no unbreakable piece is wider than the room.
+// within the height and o.maxLines and no unbreakable piece is wider than the room. Widths are those that
+// measureText gives, which a provider may round up to whole pixels.
 //
 // It depends on nothing but what it is given, the widget's style and the Context's fonts and settings: never
-// on the size found before. `fit` only saves finding it again. Finding asks the FontProvider for at most 8
-// layouts, at the scale that measureText uses, so that a text in a box of its measured size always fits.
+// on the size found before. `fit` only saves finding it again. Finding takes about log2 of the number of steps
+// in layouts, and as many again for wrapped text. They are made at the scale that measureText uses, so that one
+// that doesn't wrap always fits a box of its measured size; so does wrapped text, unless o.maxLines cuts it or
+// it has a piece wider than the box.
 float fittedSize(TextFit& fit, const Widget& w, std::string_view text, const TextOptions& o, Size room);
 // The same for rich text at its full size, built at textScaleOf: what to multiply every size of `runs` by,
 // 1 or less.

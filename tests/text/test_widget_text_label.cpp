@@ -14,11 +14,14 @@
 #include <utility>
 #include <vector>
 
+#include "fit_grid.hpp"
 #include "text_support.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/painter.hpp"
+#include "widgetbox/rich_text.hpp"
 #include "widgetbox/scale_preset.hpp"
+#include "widgetbox/shortcut.hpp"
 #include "widgetbox/text_cache.hpp"
 #include "widgetbox/widgets.hpp"
 
@@ -427,7 +430,7 @@ TEST_CASE("Inter: text in a box of its own measured size is drawn at its full si
         }
 }
 
-TEST_CASE("Inter: a shrunk text is the largest that fits, never cut, within 8 layouts") {
+TEST_CASE("Inter: a shrunk text is the largest that fits, never cut, in few layouts") {
     for (const float userScale : {1.f, 1.25f, 2.f})
         for (const bool wrap : {false, true})
             for (const float spacing : {0.f, 1.5f})
@@ -448,7 +451,7 @@ TEST_CASE("Inter: a shrunk text is the largest that fits, never cut, within 8 la
                             CAPTURE(w);
                             l.layout().offsets = wb::Insets{3, 3, 3 + w, 3 + h};
                             const float got = s.draw();
-                            CHECK(s.fonts->layouts <= 8);
+                            CHECK(s.fonts->layouts <= 16);  // of 30 steps: 5 halvings each way
                             const bool cut = s.fonts->elided;
                             wb::text::FontSystem& f = s.fonts->inner;
                             const wb::FontKey font{l.theme().tokens().fontFamily};
@@ -485,4 +488,39 @@ TEST_CASE("Inter: at the least size a label elides, and more room brings the ful
     CHECK_FALSE(s.fonts->elided);
     l.layout().offsets = wb::Insets{0, 0, 800, 40};
     CHECK(s.draw() == 24);
+}
+
+TEST_CASE("Inter: a wrapped text has the largest size that fits in every box of a grid") {
+    for (const float scale : {1.f, 1.25f}) {
+        CAPTURE(scale);
+        InterFit s(1, scale);
+        wb::Label& l = s.win->root().add<wb::Label>("a");
+        l.setWrap(true);
+        wb::test::checkFitGrids(s.ctx, l, 3);  // measuring is slower here
+    }
+}
+
+TEST_CASE("Inter: a shrunk prompt's letter spacing shrinks with its keycap") {
+    InterFit s;
+    auto& l = s.win->root().add<wb::Canvas>().add<wb::Label>("");
+    l.setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = 40, .letterSpacing = 12});
+    wb::RichText t;
+    t.items.push_back(wb::InlinePrompt{*wb::Shortcut::parse("Ctrl+S")});
+    l.setRichText(t).setShrinkToFit(5);
+    const float width = l.measure({900, 600}).w / 4;
+    l.layout().offsets = wb::Insets{0, 0, width, 60};
+    s.ctx.update(0);
+    const wb::DrawList& dl = s.ctx.paintWindow(*s.win);
+    float lo = HUGE_VALF, hi = -HUGE_VALF;
+    for (const auto& c : dl.commands) {
+        if (c.texture != s.fonts->inner.pages()[0]) continue;
+        for (std::uint32_t i = 0; i < c.indexCount; ++i) {
+            const float x = dl.vertices[dl.indices[c.indexOffset + i]].pos.x;
+            lo = std::min(lo, x);
+            hi = std::max(hi, x);
+        }
+    }
+    REQUIRE(lo < hi);
+    CHECK(lo >= 0);
+    CHECK(hi <= width);
 }

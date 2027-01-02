@@ -445,22 +445,27 @@ RichPlace placeRich(const Widget& w, const GlyphRun& run, std::span<const TextRu
     return place;
 }
 
+namespace {
+
+Size measureRun(const Widget& w, const Style& style, float size, std::string_view text, const TextOptions& o) {
+    Context* ctx = w.context();
+    if (!ctx) return {0, 0};
+    return ctx->textCache().measure(ctx->fonts(), text, fontKeyOf(w, style), size, textScaleOf(w, *ctx),
+                                    wrappingOptions(*ctx, styledOptions(style, o)));
+}
+
+}  // namespace
+
 Size measureText(const Widget& w, std::string_view text, const TextOptions& o) {
     return measureText(w, w.style(), text, o);
 }
 
 Size measureText(const Widget& w, const Style& font, std::string_view text, const TextOptions& o) {
-    Context* ctx = w.context();
-    if (!ctx) return {0, 0};
-    return ctx->textCache().measure(ctx->fonts(), text, fontKeyOf(w, font), font.fontSize, textScaleOf(w, *ctx),
-                                    wrappingOptions(*ctx, styledOptions(font, o)));
+    return measureRun(w, font, font.fontSize, text, o);
 }
 
 Size measureTextAt(const Widget& w, float size, std::string_view text, const TextOptions& o) {
-    Context* ctx = w.context();
-    if (!ctx) return {0, 0};
-    return ctx->textCache().measure(ctx->fonts(), text, fontKeyOf(w), size, textScaleOf(w, *ctx),
-                                    wrappingOptions(*ctx, styledOptions(w.style(), o)));
+    return measureRun(w, w.style(), size, text, o);
 }
 
 void paintText(Painter& p, const Widget& w, const Style& font, std::string_view text, Rect box, Color c,
@@ -491,12 +496,11 @@ void paintText(Painter& p, const Widget& w, const Style& font, std::string_view 
 namespace {
 
 constexpr float kFitStep = 0.5f;  // between two font sizes that are tried
-constexpr int kFitLayouts = 8;    // the most layouts that finding a size may take
 
-// A text laid out at one size. `lines` is filled only for wrapped text with a line limit.
+// A text laid out at one size.
 struct Laid {
     Size size;
-    int lines = 0;
+    int lines = 0;  // plain text: told only with wrap and a line limit
 };
 
 struct FitTask {
@@ -504,72 +508,62 @@ struct FitTask {
     Size room;                  // with the tolerance
     bool wrap = false;
     int maxLines = 0;
-    int layouts = kFitLayouts;
 };
 
-// The largest size from `full` down to `least` that fits, or `least`, which is not tried. `across(size)` is
-// how wide the text at `size` must have it (wrapped: its widest piece) and `down(size)` the wrapped text in
-// the room; each call is a layout. Widths grow with the size in a straight line, near enough, so that two
-// of them nearly tell the size that fits. Heights go in jumps, and are searched by halves.
+// The largest size from `full` down to `least` that fits. `across(size)` is the width that the text needs at
+// `size` (wrapped: its widest piece) and `down(size)` the wrapped text in the room; each call is a layout.
+//
+// The width is settled first, then the height below it. Each takes about log2 of the number of steps, the
+// width three more at most. The answer is a size that fits, where the step above it was tried and is too big,
+// or `least`, which is not tried. It is the largest that fits as long as a smaller text is neither wider nor
+// higher than a bigger one. That holds for advances and line heights that grow with the size, rounded or not.
+// A font whose widths jump up and down between sizes may have a bigger size that fits too, further up, or a
+// piece that is too wide again at the size that the height asked for.
 template <class Across, class Down>
 float largestFitting(const FitTask& t, Across&& across, Down&& down) {
+    const int last = static_cast<int>(
+        std::clamp(std::ceil((t.full - t.least) / kFitStep - 1e-3f), 1.0f, 1.0e6f));
     const auto sizeAt = [&](int step) { return std::max(t.full - kFitStep * static_cast<float>(step), t.least); };
-    const float steps = std::ceil((t.full - t.least) / kFitStep - 1e-3f);
-    int fits = static_cast<int>(std::clamp(steps, 1.0f, 1.0e6f)), tooBig = -1;
-    // The first step that is no bigger than `size`, and at least `low` and at most `high`.
-    const auto stepOf = [&](float size, int low, int high) {
-        return static_cast<int>(std::clamp(std::ceil((t.full - size) / kFitStep - 1e-3f), static_cast<float>(low),
-                                           static_cast<float>(high)));
-    };
-    int narrowEnough = fits;  // the first step whose width is known to fit
-    struct Sample {
-        float size = 0, width = 0;
-    } narrow, wide;
-    bool tooWide = false;  // why `tooBig` is
-    float highSize = 0, ratio = 1;  // the last size that was too high, and what it had of the height it needs
-    int left = t.layouts, guesses = 0;
-    for (int step = 0;;) {
-        const float size = sizeAt(step);
-        const bool measures = !t.wrap || step < narrowEnough;
-        if (left < (measures ? 1 : 0) + (t.wrap ? 1 : 0)) return sizeAt(fits);
-        bool ok = true;
-        if (measures) {
-            --left;
-            const float width = across(size);
-            ok = width <= t.room.w;
-            (ok ? narrow : wide) = {size, width};
-            if (ok) narrowEnough = step;
-            else tooWide = true;
-        }
-        if (ok && t.wrap) {
-            --left;
-            const Laid laid = down(size);
-            const bool many = t.maxLines > 0 && laid.lines > t.maxLines;
-            ok = laid.size.h <= t.room.h && !many;
-            if (!ok) {
-                tooWide = false;
-                highSize = size;
-                ratio = t.room.h / laid.size.h;
-                if (many) ratio = std::min(ratio, static_cast<float>(t.maxLines) / static_cast<float>(laid.lines));
-            } else if (const float most = size * t.room.h / laid.size.h; step > 0 && std::isfinite(most)) {
-                // A bigger text has as many lines or more, each higher: none above `most` fits. Three steps less
-                // for line heights that are rounded to whole pixels.
-                tooBig = std::max(tooBig, stepOf(most, 0, step) - 3);
+
+    int fits = 0;
+    if (const float atFull = across(t.full); !(atFull <= t.room.w)) {
+        struct Sample {
+            float size = 0, width = 0;
+        } narrow, wide{t.full, atFull};
+        int tooWide = 0;
+        fits = last;
+        for (int guesses = 3; fits - tooWide > 1;) {
+            int step = tooWide + (fits - tooWide) / 2;
+            if (guesses-- > 0) {
+                // Widths grow in a straight line, near enough: that through the two that are known.
+                const float size =
+                    narrow.size + (t.room.w - narrow.width) * (wide.size - narrow.size) / (wide.width - narrow.width);
+                if (std::isfinite(size))
+                    step = static_cast<int>(std::clamp(std::ceil((t.full - size) / kFitStep - 1e-3f),
+                                                       static_cast<float>(tooWide + 1), static_cast<float>(fits - 1)));
+            }
+            const Sample tried{sizeAt(step), across(sizeAt(step))};
+            if (tried.width <= t.room.w) {
+                fits = step;
+                narrow = tried;
+            } else {
+                tooWide = step;
+                wide = tried;
             }
         }
-        (ok ? fits : tooBig) = step;
-        if (fits - tooBig <= 1) return sizeAt(fits);
-
-        const int middle = tooBig + (fits - tooBig) / 2;
-        float guess = std::numeric_limits<float>::quiet_NaN();
-        if (tooWide && guesses++ < 4)
-            guess = narrow.size + (t.room.w - narrow.width) * (wide.size - narrow.size) / (wide.width - narrow.width);
-        else if (!tooWide && fits - tooBig - 1 >= 1 << left)
-            // Too many for halves alone. Lines get fewer and lower, so the height goes with the square.
-            guess = highSize * std::sqrt(ratio);
-        step = std::isfinite(guess) ? stepOf(guess, tooBig + 1, fits - 1) : middle;
-        if (!tooWide && step == fits - 1) step = middle;
     }
+    const auto fitsDown = [&](int step) {
+        const Laid laid = down(sizeAt(step));
+        return laid.size.h <= t.room.h && (t.maxLines <= 0 || laid.lines <= t.maxLines);
+    };
+    if (!t.wrap || fits == last || fitsDown(fits)) return sizeAt(fits);
+    int tooHigh = fits;
+    fits = last;
+    while (fits - tooHigh > 1) {
+        const int step = tooHigh + (fits - tooHigh) / 2;
+        (fitsDown(step) ? fits : tooHigh) = step;
+    }
+    return sizeAt(fits);
 }
 
 template <class T>
@@ -655,7 +649,6 @@ float findFit(TextFit& fit, const Widget& w, Context& ctx, std::span<const TextR
         TextOptions single = downOptions;
         single.wrap = false;
         const float one = cache.measure(fonts, " ", runs[0].font, full, scale, single).h;
-        --task.layouts;
         scaledLines = std::fabs(one - pitchAt(full, true)) < std::fabs(one - pitchAt(full, false));
     }
     const auto across = [&](float size) { return lay(size, acrossOptions).size.w; };

@@ -367,7 +367,7 @@ if(TARGET widgetbox_text)
  # layout tests call the private layoutText directly, which needs the FreeType/HarfBuzz headers
   target_link_libraries(widgetbox_text_tests PRIVATE ${WB_FREETYPE_TARGET} ${WB_HARFBUZZ_TARGET})
   target_include_directories(widgetbox_text_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/common"
-    "${CMAKE_CURRENT_SOURCE_DIR}/core" "${PROJECT_SOURCE_DIR}/src/text")
+    "${CMAKE_CURRENT_SOURCE_DIR}/core" "${PROJECT_SOURCE_DIR}/src/text" "${PROJECT_SOURCE_DIR}/src/core")
   target_compile_definitions(widgetbox_text_tests PRIVATE
     WB_HARFBUZZ_RASTER=$<BOOL:${WB_HARFBUZZ_RASTER}> WB_TEST_FONTS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fonts"
     WB_TEST_HEBREW_FONT="${WB_TEST_HEBREW_FONT_PATH}"

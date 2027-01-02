@@ -279,6 +279,7 @@ void Label::paintContent(Painter& p) {
             const Rich::Prompt& pr = r.prompts[item];
             r.promptFont = s;
             r.promptFont.fontSize = pr.height / kIconHeightEm;
+            r.promptFont.letterSpacing *= factor;  // the box was measured with all of it, then scaled
             detail::paintPromptIcon(p, *this, r.promptFont, pr.shown, pr.keyText, box);
         } else if (std::holds_alternative<InlineImage>(r.text.items[item])) {
             // A texture name, resolved through the host's resolver (the lookup a skin's named

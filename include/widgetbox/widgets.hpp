@@ -127,9 +127,10 @@ public:
     /// value or NaN turns it off, and a size that is not below the style's does nothing. measure() still asks
     /// for the full size, so only a label that gets less room shrinks; it has the full size again when there is
     /// room. The size goes down in steps of 0.5 to the largest one that fits: without wrap, every line within
-    /// the width; with wrap, all lines within the height and maxLines(), and no word cut in two. What doesn't
-    /// fit at the least size is cut, elided or wrapped as set. Rich text shrinks as a whole: every span, prompt
-    /// and image by the same factor. Letter spacing and the text's outline and shadow keep their sizes.
+    /// the width; with wrap, all lines within the height and maxLines(), and no word cut in two. Widths count
+    /// in whole screen pixels, rounded up, as measure() gives them. What doesn't fit at the least size is cut,
+    /// elided or wrapped as set. Rich text shrinks as a whole: every span, prompt and image by the same factor.
+    /// Letter spacing and the text's outline and shadow keep their sizes.
     Label& setShrinkToFit(float leastSize);
     /// The least size set by setShrinkToFit (0: off).
     float shrinkToFit() const;
@@ -223,9 +224,10 @@ public:
     /// Draws the text smaller when the room that the children leave is too narrow for it, down to a font size
     /// of `leastSize` (layout units, multiplied by Widget::fontFactor as the style's size is). 0, the default,
     /// a negative value or NaN turns it off, and a size that is not below the style's does nothing. measure()
-    /// still asks for the full size. The size goes down in steps of 0.5 to the largest one that fits the width;
-    /// at the least size the text elides. The children keep their sizes, and the group of them and the smaller
-    /// text is placed by contentAlign(). Relayouts when it changes.
+    /// still asks for the full size. The size goes down in steps of 0.5 to the largest one that fits the width
+    /// (in whole screen pixels, rounded up, as measure() gives it); at the least size the text elides.
+    /// The children keep their sizes, and the group of them and the smaller text is placed by contentAlign().
+    /// Relayouts when it changes.
     Button& setShrinkToFit(float leastSize);
     /// The least size set by setShrinkToFit (0: off).
     float shrinkToFit() const;
