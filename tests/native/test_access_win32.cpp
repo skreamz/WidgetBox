@@ -657,6 +657,60 @@ TEST_CASE("UIA: events go to the raise calls while clients listen") {
     CHECK(EventLog::calls.empty());
 }
 
+TEST_CASE("UIA: a slider's spoken text is its Value beside the RangeValue") {
+    Rig r;
+    auto& slider = r.canvas.add<Slider>(0.0f, 2.0f, 1.0f);
+    slider.setStep(1.0f);
+    slider.setAccessibleName("Quality");
+    slider.setValueText([](float v) { return std::string(v < 1 ? "Low" : v < 2 ? "Medium" : "High"); });
+    EventLog log;
+    r.activate();
+    auto root = r.root();
+    REQUIRE(root);
+    auto el = r.child(root.p);
+    REQUIRE(el);
+    auto value = pattern<IValueProvider>(el.p, UIA_ValuePatternId);
+    auto range = pattern<IRangeValueProvider>(el.p, UIA_RangeValuePatternId);
+    REQUIRE(value);
+    REQUIRE(range);
+    const auto text = [&] {
+        BSTR b = nullptr;
+        CHECK(value->get_Value(&b) == S_OK);
+        std::wstring out = b ? std::wstring(b, SysStringLen(b)) : std::wstring();
+        SysFreeString(b);
+        return out;
+    };
+    CHECK(text() == L"Medium");
+    double number = 0;
+    CHECK(range->get_Value(&number) == S_OK);
+    CHECK(number == doctest::Approx(1.0));
+    // One answer for both patterns: the number can be stepped, the text can't be set.
+    BOOL readOnly = TRUE;
+    CHECK(value->get_IsReadOnly(&readOnly) == S_OK);
+    CHECK(readOnly == FALSE);
+    CHECK(FAILED(value->SetValue(L"High")));
+    r.frame();
+    CHECK(slider.value() == 1.0f);
+
+    // The number moved: RangeValue.Value alone.
+    EventLog::calls.clear();
+    slider.setValue(2.0f);
+    r.frame();
+    CHECK(text() == L"High");
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_RangeValueValuePropertyId) == 1);
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_ValueValuePropertyId) == 0);
+
+    // Only the text did: Value.Value alone (value events wait out their throttle).
+    EventLog::calls.clear();
+    slider.setValueText([](float) { return std::string("Best"); });
+    r.ctx.update(1);
+    r.frame();
+    CHECK(text() == L"Best");
+    REQUIRE(EventLog::count(EventLog::Call::Property, UIA_ValueValuePropertyId) == 1);
+    CHECK(EventLog::last(EventLog::Call::Property, UIA_ValueValuePropertyId)->text == L"Best");
+    CHECK(EventLog::count(EventLog::Call::Property, UIA_RangeValueValuePropertyId) == 0);
+}
+
 TEST_CASE("UIA: a new language renames the localized control types and is told") {
     Rig r;
     at(r.canvas.add<Probe>("Saved", AccessLive::Off), 0, 0);

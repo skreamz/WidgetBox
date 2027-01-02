@@ -812,8 +812,10 @@ public:
         *ret = v.bstrVal;
         return S_OK;
     }
-    // IValueProvider's and IRangeValueProvider's (one signature, one override): read-only when
-    // the node says so, or when it has no SetText and (with a range) neither step action.
+    // IValueProvider's and IRangeValueProvider's: one signature, so one override and one answer for
+    // both patterns. Read-only when the node says so, or when it has no SetText and (with a range)
+    // neither step action. A slider with a text for its value thus says that it can be changed,
+    // which its steps do; setting the text is refused (SetValue above: no SetText).
     HRESULT STDMETHODCALLTYPE get_IsReadOnly(BOOL* ret) override {
         if (!ret) return E_POINTER;
         *ret = TRUE;
@@ -1308,13 +1310,13 @@ private:
             p->Release();
         }
     }
-    // The value property's change of a node with the Value or RangeValue pattern (old: its last
-    // value; null when unknown, an empty before).
+    // The value's change of a node with the Value or RangeValue pattern, as the one property that
+    // uiaValueChange picks (old: its last value; null when unknown, an empty before).
     static void raiseValue(IRawElementProviderSimple* p, const AccessSnapshotNode& node, const AccessSnapshotNode* old) {
         VARIANT before, after;
         VariantInit(&before);
         VariantInit(&after);
-        if (node.info.range) {
+        if (uiaValueChange(node.info, old ? &old->info : nullptr) == UiaValueChange::Number) {
             if (old && old->info.range) {
                 before.vt = VT_R8;
                 before.dblVal = old->info.range->now;

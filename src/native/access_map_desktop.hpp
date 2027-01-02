@@ -47,7 +47,16 @@ struct UiaPatterns {
          selectionItem = false, scroll = false, text = false, grid = false, gridItem = false;
     bool operator==(const UiaPatterns&) const = default;
 };
+// Value and RangeValue both for a node with a range and a text for its value (a slider's "Medium").
 UiaPatterns uiaPatterns(const AccessInfo& info);
+// The property that tells a change of a node's value, one per change: Number is RangeValue.Value, Text
+// is Value.Value. `before` is the node as last seen, null when unknown.
+// - Without a range: Text. With one: Number, except Text where only the value's text changed.
+// - A node with SetText and a range (a number field) always tells its number.
+// - Number too when nothing differs: an event that waited for the value throttle, whose change was
+//   already seen with another event.
+enum class UiaValueChange : std::uint8_t { Number, Text };
+UiaValueChange uiaValueChange(const AccessInfo& now, const AccessInfo* before);
 // UIA ToggleState: 0 off, 1 on, 2 indeterminate. ExpandCollapseState: 0 collapsed, 1 expanded, 3 leaf.
 int uiaToggleState(const AccessStates& s);
 int uiaExpandCollapseState(const AccessStates& s);

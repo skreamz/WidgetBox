@@ -266,14 +266,16 @@ TEST_CASE("UIA patterns follow the actions and states") {
         want.invoke = true;
         CHECK(nd::uiaPatterns(i) == want);
     }
-    SUBCASE("a slider has a range value only") {
+    SUBCASE("a slider has a range value, and a value with a text") {
         AccessInfo i;
         i.role = AccessRole::Slider;
         i.actions = actions({AccessAction::Increment, AccessAction::Decrement});
         i.range = AccessRange{0, 10, 3, 1};
-        i.value = "3";
         nd::UiaPatterns want;
         want.rangeValue = true;
+        CHECK(nd::uiaPatterns(i) == want);
+        i.value = "Medium";
+        want.value = true;
         CHECK(nd::uiaPatterns(i) == want);
     }
     SUBCASE("a text field has value and text") {
@@ -330,6 +332,48 @@ TEST_CASE("UIA patterns follow the actions and states") {
         want.selectionItem = true;
         want.expandCollapse = true;
         CHECK(nd::uiaPatterns(i) == want);
+    }
+}
+
+TEST_CASE("UIA: a value's change raises one property") {
+    using nd::UiaValueChange;
+    AccessInfo was;
+    was.role = AccessRole::Slider;
+    was.actions = actions({AccessAction::Increment, AccessAction::Decrement});
+    was.range = AccessRange{0, 2, 1, 1};
+    was.value = "Medium";
+    AccessInfo now = was;
+    SUBCASE("the number moved, its text with it") {
+        now.range->now = 2;
+        now.value = "High";
+        CHECK(nd::uiaValueChange(now, &was) == UiaValueChange::Number);
+    }
+    SUBCASE("only the text changed") {
+        now.value = "Mittel";
+        CHECK(nd::uiaValueChange(now, &was) == UiaValueChange::Text);
+    }
+    SUBCASE("the text went, and the Value pattern with it") {
+        now.value.clear();
+        CHECK(nd::uiaValueChange(now, &was) == UiaValueChange::Number);
+    }
+    SUBCASE("nothing to compare with") {
+        CHECK(nd::uiaValueChange(now, nullptr) == UiaValueChange::Number);
+        CHECK(nd::uiaValueChange(now, &was) == UiaValueChange::Number);  // seen already: throttled
+    }
+    SUBCASE("a range that is new") {
+        was.range.reset();
+        CHECK(nd::uiaValueChange(now, &was) == UiaValueChange::Number);
+    }
+    SUBCASE("a number field tells its number, also while its text is typed") {
+        was.actions = now.actions = actions({AccessAction::SetText, AccessAction::Increment});
+        now.value = "12";
+        CHECK(nd::uiaValueChange(now, &was) == UiaValueChange::Number);
+    }
+    SUBCASE("no range") {
+        was.range.reset();
+        now.range.reset();
+        CHECK(nd::uiaValueChange(now, &was) == UiaValueChange::Text);
+        CHECK(nd::uiaValueChange(now, nullptr) == UiaValueChange::Text);
     }
 }
 
