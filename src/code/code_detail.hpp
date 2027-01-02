@@ -34,6 +34,16 @@
 #include "widgetbox/text_edit_hooks.hpp"
 #include "widgetbox/widgets.hpp"
 
+namespace wb::detail {
+
+// The keyboard options of a TextEdit that holds code, which only TextEdit can set without taking
+// them for the app's.
+struct CodeKeyboard {
+    static void use(TextEdit& te) { te.useCodeKeyboard(); }
+};
+
+}  // namespace wb::detail
+
 namespace wb::code {
 
 namespace detail {

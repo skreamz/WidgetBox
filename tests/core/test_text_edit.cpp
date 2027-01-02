@@ -872,3 +872,36 @@ TEST_CASE("Space with Ctrl, Cmd or Alt is not consumed") {
     CHECK(sink.keys[2].mods.alt);
     CHECK((sink.keys[3].mods.ctrl && sink.keys[3].mods.shift));
 }
+
+// ---- the phone keyboard's options --------------------------------------------------------------
+
+TEST_CASE("TextEdit's keyboard options start at the defaults and follow their setters") {
+    wb::TextEdit te;
+    CHECK(te.textInputOptions() == wb::TextInputOptions{});
+    CHECK(te.inputKind() == wb::TextInputKind::Text);
+    CHECK(te.capitalization() == wb::Capitalization::Default);
+    CHECK(te.autocorrect());
+    CHECK(te.returnKey() == wb::ReturnKey::Default);
+    CHECK_FALSE(te.enterSubmits());
+    te.setInputKind(wb::TextInputKind::Search)
+        .setCapitalization(wb::Capitalization::Words)
+        .setAutocorrect(false)
+        .setReturnKey(wb::ReturnKey::Send);
+    const wb::TextInputOptions want{.kind = wb::TextInputKind::Search,
+                                    .autocorrect = false,
+                                    .capitalization = wb::Capitalization::Words,
+                                    .returnKey = wb::ReturnKey::Send};
+    CHECK(te.textInputOptions() == want);
+    CHECK(te.inputKind() == wb::TextInputKind::Search);
+    CHECK(te.capitalization() == wb::Capitalization::Words);
+    CHECK_FALSE(te.autocorrect());
+    CHECK(te.returnKey() == wb::ReturnKey::Send);
+    // There is no password mode: that kind is ignored, and the one before stays.
+    te.setInputKind(wb::TextInputKind::Password);
+    CHECK(te.textInputOptions() == want);
+    CHECK(te.inputKind() == wb::TextInputKind::Search);
+    // Enter's own setting changes no option.
+    te.setEnterSubmits(true);
+    CHECK(te.enterSubmits());
+    CHECK(te.textInputOptions() == want);
+}

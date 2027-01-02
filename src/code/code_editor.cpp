@@ -133,6 +133,8 @@ void CodeEditor::Impl::setUp() {
     // Its rows, gutter, bars and popups stay too, in an app laid out from the right.
     t.setLayoutDirection(LayoutDirection::LeftToRight);
     t.setDirectionMarksShown(true);
+    // A phone's keyboard neither corrects code nor starts its lines with capitals.
+    wb::detail::CodeKeyboard::use(t);
     followDocument();
     if (opts.lexer) highlighter = std::make_unique<Highlighter>(t, opts.lexer);
     plugin = std::make_shared<Plugin>(*this);

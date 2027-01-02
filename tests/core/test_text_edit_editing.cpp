@@ -755,3 +755,235 @@ TEST_CASE("cut on an empty document copies nothing") {
     CHECK(f.platform.clipboard == "keep");
     CHECK(f.edits == 0);
 }
+
+// ---- the phone keyboard ------------------------------------------------------------------------
+
+TEST_CASE("a focused TextEdit sends changed keyboard options at once") {
+    Fixture f;
+    auto& sent = f.platform.textInputOptions;
+    f.te.setReturnKey(wb::ReturnKey::Go);  // not focused: nothing is sent
+    CHECK(sent.empty());
+    f.focus();
+    REQUIRE(sent.size() == 1);
+    REQUIRE(sent.back().has_value());
+    CHECK(sent.back()->returnKey == wb::ReturnKey::Go);
+    f.te.setInputKind(wb::TextInputKind::Url);
+    REQUIRE(sent.size() == 2);
+    CHECK(sent.back()->kind == wb::TextInputKind::Url);
+    f.te.setCapitalization(wb::Capitalization::Characters);
+    REQUIRE(sent.size() == 3);
+    CHECK(sent.back()->capitalization == wb::Capitalization::Characters);
+    f.te.setAutocorrect(false);
+    REQUIRE(sent.size() == 4);
+    CHECK_FALSE(sent.back()->autocorrect);
+    f.te.setReturnKey(wb::ReturnKey::Send);
+    REQUIRE(sent.size() == 5);
+    CHECK(sent.back()->returnKey == wb::ReturnKey::Send);
+    // No change: nothing is sent.
+    f.te.setInputKind(wb::TextInputKind::Password)
+        .setInputKind(wb::TextInputKind::Url)
+        .setCapitalization(wb::Capitalization::Characters)
+        .setAutocorrect(false)
+        .setReturnKey(wb::ReturnKey::Send)
+        .setEnterSubmits(true);
+    CHECK(sent.size() == 5);
+}
+
+// ---- Enter to send -----------------------------------------------------------------------------
+
+TEST_CASE("without setEnterSubmits Enter emits no submitted") {
+    Fixture f("ab");
+    int sends = 0;
+    f.te.onSubmit([&] { ++sends; });
+    f.focus();
+    f.key(Key::Enter);
+    CHECK(sends == 0);
+    CHECK(f.te.text() == "\nab");
+}
+
+TEST_CASE("setEnterSubmits makes Enter emit submitted and Shift+Enter start a new line") {
+    Fixture f;
+    std::vector<std::string> sends;
+    f.te.setEnterSubmits(true).onSubmit([&] { sends.push_back(f.te.text()); });
+    f.focus();
+    f.type("hi");
+    f.key(Key::Enter);
+    CHECK(sends == std::vector<std::string>{"hi"});
+    CHECK(f.te.text() == "hi");
+    CHECK(f.edits == 1);  // only the typing
+    // A held Enter submits once, and adds no line.
+    f.ctx.queueEvent(f.win.id(), wb::KeyEvent{Key::Enter, true, true, {}});
+    f.ctx.update(0);
+    CHECK(sends.size() == 1);
+    CHECK(f.te.text() == "hi");
+    f.key(Key::Enter, shift());
+    CHECK(sends.size() == 1);
+    CHECK(f.te.text() == "hi\n");
+    // With Ctrl, Cmd or Alt, Enter is the host's, as without the setting.
+    CHECK_FALSE(f.consumes(Key::Enter, ctrl()));
+    CHECK_FALSE(f.consumes(Key::Enter, {.alt = true}));
+    CHECK_FALSE(f.consumes(Key::Enter, {.super = true}));
+    CHECK(sends.size() == 1);
+    CHECK(f.te.text() == "hi\n");
+    CHECK(f.consumes(Key::Enter));
+    CHECK(sends.size() == 2);
+}
+
+TEST_CASE("a read-only editor that submits on Enter still does") {
+    Fixture f("log");
+    int sends = 0;
+    f.te.setEnterSubmits(true).setReadOnly(true).onSubmit([&] { ++sends; });
+    f.focus();
+    CHECK(f.consumes(Key::Enter));
+    CHECK(sends == 1);
+    CHECK_FALSE(f.consumes(Key::Enter, shift()));  // a new line is an edit: refused, and it bubbles
+    CHECK(sends == 1);
+    CHECK(f.te.text() == "log");
+}
+
+TEST_CASE("Enter while composing submits nothing") {
+    Fixture f;
+    int sends = 0;
+    f.te.setEnterSubmits(true).onSubmit([&] { ++sends; });
+    f.focus();
+    f.compose("ka");
+    f.key(Key::Enter);
+    CHECK(sends == 0);
+    CHECK(f.te.composing());
+    f.type("か");
+    CHECK(f.te.text() == "か");
+    f.key(Key::Enter);
+    CHECK(sends == 1);
+}
+
+TEST_CASE("a plug-in's keyDown comes before submitted") {
+    struct Plugin : wb::TextEditPlugin {
+        bool take = true;
+        bool keyDown(wb::TextEdit& te, const wb::KeyEvent& k) override {
+            if (k.key == Key::Enter && !take) te.insertText("!");
+            return k.key == Key::Enter && take;
+        }
+    };
+    Fixture f;
+    std::vector<std::string> order;
+    f.te.setEnterSubmits(true).onSubmit([&] { order.push_back("submitted " + f.te.text()); });
+    f.te.onEdited([&] { order.push_back("edited"); });
+    auto p = std::make_shared<Plugin>();
+    f.te.addPlugin(p);
+    f.focus();
+    f.key(Key::Enter);
+    CHECK(order.empty());
+    CHECK(f.te.text().empty());
+    // One that edits and passes the key on: its edit is reported first.
+    p->take = false;
+    f.key(Key::Enter);
+    CHECK(order == std::vector<std::string>{"edited", "submitted !"});
+}
+
+TEST_CASE("Enter delivered inside runAsInputEvent submits at the event's end") {
+    Fixture f;
+    std::vector<std::string> sends;
+    f.te.setEnterSubmits(true).onSubmit([&] { sends.push_back(f.te.text()); });
+    f.focus();
+    f.te.runAsInputEvent([&] {
+        f.te.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}});
+        CHECK(sends.empty());
+        f.te.insertText("x");
+    });
+    CHECK(sends == std::vector<std::string>{"x"});
+    f.type("y");  // it is not owed again
+    CHECK(sends.size() == 1);
+}
+
+TEST_CASE("submitted may remove the editor") {
+    Fixture f("bye");
+    int sends = 0, later = 0;
+    bool gone = false;
+    f.te.destroyed.connect([&] { gone = true; });
+    f.te.setEnterSubmits(true).onSubmit([&] {
+        ++sends;
+        f.te.remove();
+    });
+    f.te.onSelectionChanged([&] { ++later; });
+    f.focus();
+    later = 0;
+    SUBCASE("through the window") { f.key(Key::Enter); }
+    SUBCASE("through a direct call") { f.te.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}}); }
+    CHECK(sends == 1);
+    CHECK(later == 0);
+    CHECK(gone);
+    f.ctx.update(0);
+}
+
+TEST_CASE("clearing the text in submitted leaves one undo history") {
+    Fixture f;
+    bool byEdit = false;
+    SUBCASE("by setText") {}
+    SUBCASE("by an edit") { byEdit = true; }
+    f.te.setEnterSubmits(true).onSubmit([&] {
+        if (byEdit) f.te.selectAll().cut();
+        else f.te.setText("");
+    });
+    f.focus();
+    f.type("one");
+    f.key(Key::Enter);
+    CHECK(f.te.text().empty());
+    CHECK(f.te.caret() == TextPosition{0, 0});
+    f.type("two");
+    CHECK(f.te.text() == "two");
+    f.key(Key::Z, ctrl());  // the new message is a step of its own
+    CHECK(f.te.text().empty());
+    if (byEdit) {
+        f.key(Key::Z, ctrl());  // and so is the clearing
+        CHECK(f.te.text() == "one");
+        f.key(Key::Z, ctrl());
+    }
+    CHECK(f.te.text().empty());
+    CHECK_FALSE(f.te.document().canUndo());
+}
+
+// ---- appendLine --------------------------------------------------------------------------------
+
+TEST_CASE("appendLine puts each text on a line of its own") {
+    Fixture f;
+    f.te.appendLine("");  // still empty: the first line with text takes its place
+    CHECK(f.te.text().empty());
+    std::uint64_t changes = 0;
+    f.te.document().onChanged([&](const wb::TextChange&) { ++changes; });
+    f.te.appendLine("one");
+    CHECK(f.te.text() == "one");
+    f.te.appendLine("two\nthree").appendLine("").appendLine("four");
+    CHECK(f.te.text() == "one\ntwo\nthree\n\nfour");
+    CHECK(changes == 4);  // one edit each
+    CHECK(f.edits == 0);
+}
+
+TEST_CASE("appendLine keeps the bottom, the line limit and the undo history") {
+    Fixture f({}, false);
+    f.te.setHeightInLines(5, 5);
+    f.focus();
+    f.type("ab");
+    for (int i = 0; i < 20; ++i) f.te.appendLine("line " + std::to_string(i));
+    f.ctx.update(0);
+    CHECK(f.te.caret() == TextPosition{0, 2});
+    const float bottom = f.te.scrollOffset().y;
+    CHECK(bottom > 0);
+    CHECK(bottom == doctest::Approx(f.te.contentSize().h - f.te.viewportSize().h));
+    f.te.appendLine("more");
+    f.ctx.update(0);
+    CHECK(f.te.scrollOffset().y == doctest::Approx(bottom + kLine));
+    // Scrolled up: it stays.
+    f.te.setScrollOffset({0, 40});
+    f.ctx.update(0);
+    f.te.appendLine("unseen");
+    f.ctx.update(0);
+    CHECK(f.te.scrollOffset().y == doctest::Approx(40));
+    // The appended lines are no undo steps, and the typing still is.
+    f.te.undo();
+    CHECK(f.te.document().lineText(0).empty());
+    CHECK(f.te.document().lineCount() == 23);
+    // Past the limit the oldest lines go.
+    f.te.setLineLimit(3);
+    f.te.appendLine("last");
+    CHECK(f.te.text() == "more\nunseen\nlast");
+}

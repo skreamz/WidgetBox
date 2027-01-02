@@ -33,8 +33,8 @@ struct CodeOptions {
          diagnosticsGutter = true;
 };
 
-/// A helper the host owns (not a widget), attached to one TextEdit for its life. It uses only the
-/// TextEdit's public hooks. One per TextEdit: a second one throws std::invalid_argument and
+/// A helper the host owns (not a widget), attached to one TextEdit for its life. It works
+/// through the TextEdit's public hooks. One per TextEdit: a second one throws std::invalid_argument and
 /// changes nothing (whatever its options, and even when a host removed the first one's plug-in);
 /// the TextEdit is free again once its editor is destroyed.
 ///
@@ -61,6 +61,9 @@ struct CodeOptions {
 ///   diagnostics' messages a mark is written out ("[U+202E]"), and signatures, completion items and
 ///   the code in hovers and in signatures' documentation (HoverInfo::codeParts) read from the left, while prose
 ///   reads as its own letters do; an accepted item inserts its text as the service sent it.
+/// - Phone keyboard: autocorrect and capitals are turned off on the TextEdit, each unless the app
+///   called TextEdit::setAutocorrect or setCapitalization before. They stay off when the editor is
+///   destroyed.
 /// - Services (addService): each is opened on the document (LanguageService::open with a new
 ///   DocumentInfo and a sink of its own) when it handles() it. When the TextEdit's document is
 ///   reset (setText) or replaced (setDocument, seen by the document's identity and revision and

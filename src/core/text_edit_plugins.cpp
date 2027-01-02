@@ -37,6 +37,7 @@ TextEdit::Impl::EventScope::EventScope(Impl& impl) : d(impl), token(impl.alive),
     if (outer) {
         d.eventRecorded = false;
         d.editedHooksRan = false;
+        d.submitPending = false;  // of an event that a throw ended
     }
     ++d.eventDepth;
 }

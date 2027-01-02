@@ -522,6 +522,14 @@ struct TextEdit::Impl {
     int indentWidth = 4;
     bool tabMovesFocus = false;
     std::size_t lineLimit = 0;
+    // The phone keyboard's options (TextEdit::textInputOptions), and whether the app set the two
+    // that a CodeEditor changes.
+    TextInputOptions keyboard;
+    bool autocorrectSet = false;
+    bool capitalizationSet = false;
+    bool enterSubmits = false;
+    // Enter submitted in the current event; submitted is emitted at its end.
+    bool submitPending = false;
     // An edit by input or a public edit call happened; edited is emitted at the end of it.
     bool editedPending = false;
     // The direction of the last plain stop deletion (-1 Backspace, 1 Delete, 0 none): a change
@@ -1699,11 +1707,13 @@ void TextEdit::Impl::runEvent(bool signalSelection, F&& f) {
             }
         }
     }
+    const bool submits = std::exchange(submitPending, false);
     if (selectionMoved) {
         self.selectionChanged.emit();
         if (token.expired()) return;
     }
     flushEdited();
+    if (submits && !token.expired()) self.submitted.emit();
 }
 
 }  // namespace wb

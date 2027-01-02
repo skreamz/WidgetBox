@@ -162,3 +162,81 @@ TEST_CASE("more reaches go to definition while a service is open") {
     REQUIRE(menu->isOpen());
     CHECK(itemNamed(*menu, "Go to Definition"));
 }
+
+// ---- the phone keyboard ------------------------------------------------------------------------
+
+TEST_CASE("a CodeEditor turns autocorrect and capitals off") {
+    CodeFixture f("x");
+    f.te.focus();
+    f.ctx.update(0);
+    auto& sent = f.platform.textInputOptions;
+    sent.clear();
+    {
+        CodeEditor ed(f.te, lua());
+        CHECK_FALSE(f.te.autocorrect());
+        CHECK(f.te.capitalization() == wb::Capitalization::Off);
+        REQUIRE(sent.size() == 1);  // the focused editor's keyboard changes at once
+        REQUIRE(sent.back().has_value());
+        CHECK(*sent.back() == wb::TextInputOptions{.autocorrect = false, .capitalization = wb::Capitalization::Off});
+    }
+    // Detaching does not undo it.
+    CHECK_FALSE(f.te.autocorrect());
+    CHECK(f.te.capitalization() == wb::Capitalization::Off);
+    // What the app sets afterwards counts, also for a second CodeEditor.
+    f.te.setAutocorrect(true);
+    CodeEditor again(f.te, lua());
+    CHECK(f.te.autocorrect());
+    CHECK(f.te.capitalization() == wb::Capitalization::Off);
+}
+
+TEST_CASE("a CodeEditor keeps what the app set") {
+    CodeFixture f("x");
+    SUBCASE("autocorrect, also at its default") {
+        f.te.setAutocorrect(true);
+        CodeEditor ed(f.te, lua());
+        CHECK(f.te.autocorrect());
+        CHECK(f.te.capitalization() == wb::Capitalization::Off);
+    }
+    SUBCASE("capitals, also at their default") {
+        f.te.setCapitalization(wb::Capitalization::Default);
+        CodeEditor ed(f.te, lua());
+        CHECK_FALSE(f.te.autocorrect());
+        CHECK(f.te.capitalization() == wb::Capitalization::Default);
+    }
+    SUBCASE("the kind and the return key") {
+        f.te.setInputKind(wb::TextInputKind::Url).setReturnKey(wb::ReturnKey::Go);
+        CodeEditor ed(f.te, lua());
+        CHECK(f.te.inputKind() == wb::TextInputKind::Url);
+        CHECK(f.te.returnKey() == wb::ReturnKey::Go);
+    }
+}
+
+TEST_CASE("Enter submits in a CodeEditor, but not with the completion list open") {
+    CodeFixture f("");
+    auto svc = std::make_shared<HostService>();
+    CodeEditor ed(f.te, lua());  // auto-indent on
+    ed.addService(svc);
+    int sends = 0;
+    f.te.setEnterSubmits(true).onSubmit([&] { ++sends; });
+    f.caret({0, 0});
+    f.type("p");
+    REQUIRE(svc->completions.size() == 1);
+    wb::code::CompletionResult r;
+    r.items.push_back({.label = "print"});
+    svc->completionReplies[0](r);
+    f.ctx.update(0);
+    REQUIRE(ed.completionOpen());
+    f.key(wb::Key::Enter);  // the list's: it accepts
+    CHECK(sends == 0);
+    CHECK(f.te.text() == "print");
+    REQUIRE_FALSE(ed.completionOpen());
+    f.key(wb::Key::Enter);
+    CHECK(sends == 1);
+    CHECK(f.te.text() == "print");
+    // Shift+Enter is auto-indent's new line.
+    f.te.setText("if a then");
+    f.caret({0, 9});
+    f.key(wb::Key::Enter, {.shift = true});
+    CHECK(sends == 1);
+    CHECK(f.te.text() == "if a then\n\t");
+}
