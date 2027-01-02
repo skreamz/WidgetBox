@@ -228,7 +228,7 @@ Label.note { font-style: italic; line-height: 1.4 }
 ```
 
 ```cpp
-auto& hint = root.add<wb::Label>();
+auto& hint = root.add<wb::Label>("");
 hint.setRichText(wb::RichText::parse("Press [prompt=A|E] to [b]open[/b] the [color=#F0C850]gate[/color]"));
 auto& blurb = root.add<wb::Label>(description);
 blurb.setWrap(true).setMaxLines(2);  // a third line becomes an ellipsis on the second

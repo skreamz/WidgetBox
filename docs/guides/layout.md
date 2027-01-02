@@ -314,7 +314,8 @@ for (const std::string& tag : item.tags) tags.add<wb::Button>(tag);
 - A child with a `stretch` takes the room left in its own line, such as a search field after some
   chips.
 - A child wider than the row gets the row's width, on a line of its own, so a long label there is cut
-  or wraps.
+  or wraps. With a `minSize` or `minContent` wider than the row it stays that wide, and is cut at the
+  row's end.
 - `lineCount()` is the number of lines after the last layout.
 - In a `Row` beside other widgets, give it `layout().stretch = 1` and `layout().preferred.w = 0`.
   Otherwise it asks for its width as if it were alone in the `Row`, and the `Row` may make its
@@ -524,11 +525,13 @@ from fixed sizes cuts text off. The dashboard example fits at a font scale of 1.
 - **Text that keeps its content size (`minContent`).** A `Row` or `Column` too small for its
   children shrinks them all in proportion, and labels are cut off. A child with
   `layout().minContent = true` never shrinks below its min-content size on the layout's main
-  axis: what it measures with no room on that axis. For a wrapping `Label` that is its widest
-  word, so it wraps to more lines instead and the `Row` grows taller (height for width); other
-  widgets (a `Counter`, a non-wrapping `Label`) keep their natural size. The others take the
+  axis: what it measures with no room on that axis. For a wrapping `Label`, `Checkbox`, `Radio` or
+  `Switch` that is its widest word (with the box beside it), so it wraps to more lines instead and
+  the `Row` grows taller (height for width); other widgets (a `Counter`, a non-wrapping `Label`)
+  keep their natural size. The others take the
   shrink. `maxSize` still caps it, a larger `minSize` wins, and when every child is at its floor
-  the rest overflows and is clipped. In a `FlowGrid` it raises the minimum column width, so the
+  the rest overflows and is clipped. In a `WrapRow` only a child alone on its line is narrowed, and
+  not below this. In a `FlowGrid` it raises the minimum column width, so the
   cards drop to fewer columns before a counter is cut. In a `Grid` it keeps a stretch column (or
   row) at least as wide as its minContent cells need, and a Grid measures each cell's height at
   the width its columns give it, so a wrapping `Label` in a narrow column gets the lines it
@@ -586,7 +589,8 @@ playButton.setShrinkToFit(12);
 
 - The number is the least font size, in layout units. It grows with the user's text size. 0, the default,
   turns it off.
-- The widget still asks for the room of its full size. Only when it gets less does the text shrink, in
+- The widget still asks for the room of its full size. The text shrinks only when it gets less, or when
+  a wrapped text has more lines than `setMaxLines` allows or a word wider than the room. It goes down in
   half-unit steps, to the largest size that fits. With more room it grows back.
 - One line fits when it is no wider than the room. Wrapped text in a `Label` fits when all its lines do,
   within `setMaxLines` too, and no word is cut in two.

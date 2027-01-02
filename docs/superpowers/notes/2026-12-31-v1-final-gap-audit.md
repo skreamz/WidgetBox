@@ -121,3 +121,4 @@ The user goes through these one by one after the gaps above:
   - An app's own accessible description hides the invalid reason.
   - Two fingers on two controls of a `ColorPicker`: when the first one lifts, or Escape is pressed, the second one's
     edit ends.
+  - `minContent` with `setMaxLines(n)` takes its floor from the first n words only.

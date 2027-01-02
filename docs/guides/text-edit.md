@@ -432,7 +432,7 @@ Keys while the bar has focus:
 
 ## 8. Extension hooks: the common rules
 
-TextEdit has the hooks a code editor builds on: styled ranges, decorations, gutters, folding, anchored pop-ups with hover and the context menu, and input plug-ins. Their types are in `<widgetbox/text_edit_hooks.hpp>`, which `text_edit.hpp` includes. The `widgetbox::code` module is built from these public hooks alone; a contract test (`tests/core/test_text_code_contract.cpp`) proves that (section 15).
+TextEdit has the hooks a code editor builds on: styled ranges, decorations, gutters, folding, anchored pop-ups with hover and the context menu, and input plug-ins. Their types are in `<widgetbox/text_edit_hooks.hpp>`, which `text_edit.hpp` includes. The `widgetbox::code` module is built from these public hooks alone, apart from the phone keyboard's defaults; a contract test (`tests/core/test_text_code_contract.cpp`) proves that (section 15).
 
 Four rules hold for every hook:
 

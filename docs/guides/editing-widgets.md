@@ -337,10 +337,10 @@ A letter that no entry starts with leaves a closed `Dropdown` alone and goes on 
 
 ```cpp
 size.setItemEnabled(2, false);  // a Dropdown or a ComboBox
-tabs.setTab(1, {.text = "Preview", .enabled = false});  // a TabBar
+tabs.setTab(1, {.text = "Preview", .tooltip = "Save the file first", .enabled = false});  // a TabBar
 ```
 
-- It is drawn muted, and screen readers say that it is disabled. The user can't choose it, and keys and typing pass over it. A disabled tab can't be closed or dragged either, and its tooltip still shows: say there why it is off.
+- It is drawn muted, and screen readers say that it is disabled. The user can't choose it, and keys and typing pass over it. A disabled tab can't be closed or dragged either, and its tooltip still shows: say there why it is off. `setTab` replaces the whole tab, so give its icon and close button again too.
 - Your code can still select one, and one that is selected stays so when you disable it.
 - `setItems` enables every entry again. In a `TabView`, use `setPageInfo`. The tabs of a `DockSpace` are always enabled.
 - In a `ComboBox`, the name of a disabled item typed by the user is custom text. With `setCustomTextAllowed(false)` the field goes back to its last text.
@@ -731,7 +731,7 @@ A model of your own answers for its rows:
 bool enabled(std::size_t row) const override { return !locked(row); }
 ```
 
-- The row is drawn muted, and screen readers say that it is disabled. The user can't select, activate, edit or drag it, nor drop onto it. The arrow keys, typing, Shift ranges and Select All leave it out. Its tooltip and the view's context menu still work.
+- The row is drawn muted, and screen readers say that it is disabled. The user can't select, activate, edit or drag it, nor drop onto it. The arrow keys, typing, Shift ranges and Select All leave it out. Its tooltip still shows. The view's context menu opens there too, but without selecting the row: its commands are for the rows that were selected before.
 - Your code can still select one, and a row that is selected or current when it is disabled stays so. So a command of yours, such as Delete, should ask `itemEnabled(index)` first.
 - A disabled tree item still opens and closes, and its children stay enabled.
 - When an answer changes, emit `rowsChanged` (a tree: `itemChanged`). The two ready-made models do it themselves.

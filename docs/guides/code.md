@@ -1,6 +1,6 @@
 # The code module (`widgetbox::code`)
 
-`widgetbox::code` is an optional library that turns a `TextEdit` into a code editor: syntax highlighting with hand-written incremental lexers for Lua, Python, C++ and C#, auto-indent, bracket and quote pairing and line commands, and a language-service interface through which the host adds completion (with snippets), diagnostics, hover cards, signature help, go-to-definition and formatting. It is built from TextEdit's public hooks alone (the [TextEdit guide](text-edit.md), sections 8 to 15), so everything here is something a host could have written; the toolkit is complete without it. An LSP client plugs a language server (clangd, Pyright, lua-language-server, csharp-ls, OmniSharp) into the same interface (section 13).
+`widgetbox::code` is an optional library that turns a `TextEdit` into a code editor: syntax highlighting with hand-written incremental lexers for Lua, Python, C++ and C#, auto-indent, bracket and quote pairing and line commands, and a language-service interface through which the host adds completion (with snippets), diagnostics, hover cards, signature help, go-to-definition and formatting. Apart from the phone keyboard's defaults, it is built from TextEdit's public hooks alone (the [TextEdit guide](text-edit.md), sections 8 to 15), so everything here is something a host could have written; the toolkit is complete without it. An LSP client plugs a language server (clangd, Pyright, lua-language-server, csharp-ls, OmniSharp) into the same interface (section 13).
 
 ```cpp
 #include <widgetbox/code.hpp>

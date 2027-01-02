@@ -413,7 +413,7 @@ Known gaps: in a TextEdit Arabic letters do not join across a direction mark or 
 
 ### TextEdit's extension hooks
 
-`TextEdit` has the public hooks a code editor is built from, in `widgetbox::core`; `widgetbox::code` (lexers, completion, diagnostics; below) is built from them alone, which a contract test checks. The [TextEdit guide](docs/guides/text-edit.md), sections 8 to 15, covers each hook's data model, mapping rules, theme classes and signals, and how to build a code module from them.
+`TextEdit` has the public hooks a code editor is built from, in `widgetbox::core`; `widgetbox::code` (lexers, completion, diagnostics; below) is, apart from the phone keyboard's defaults, built from them alone, which a contract test checks. The [TextEdit guide](docs/guides/text-edit.md), sections 8 to 15, covers each hook's data model, mapping rules, theme classes and signals, and how to build a code module from them.
 
 - **Push, not pull.** The host pushes data; the TextEdit stores it, moves it through every document change (before `changed`) and paints it. No host code runs in layout or paint. Everything is themed by class through the virtual types `TextSpan.<class>`, `TextDecoration.<class>` and `GutterMarker.<class>`.
 - **Styled ranges** (`spanClass`, `spanLayer`, `setLineSpans`, `setSpanStyle`): foreground, background and font family (weight) per span, in prioritised layers; `visibleLines()` and `visibleLinesChanged` let a highlighter lex what is shown first.
@@ -438,7 +438,7 @@ Known gaps: the line being composed by an IME is painted without spans (it is dr
 
 ### The code module
 
-`widgetbox::code` is an optional library (`option(WIDGETBOX_CODE ... ON)`, the package component `code`) that turns a `TextEdit` into a code editor, built from TextEdit's public hooks alone; the toolkit is complete without it. The [code module guide](docs/guides/code.md) covers the lexers, the highlighter's algorithm and budgets, the editing plug-ins, the language-service interface (with a host service walked through), `CodeEditor`, snippets, theming and the limits.
+`widgetbox::code` is an optional library (`option(WIDGETBOX_CODE ... ON)`, the package component `code`) that turns a `TextEdit` into a code editor, built from TextEdit's public hooks alone, apart from the phone keyboard's defaults; the toolkit is complete without it. The [code module guide](docs/guides/code.md) covers the lexers, the highlighter's algorithm and budgets, the editing plug-ins, the language-service interface (with a host service walked through), `CodeEditor`, snippets, theming and the limits.
 
 - **Lexers** (`<widgetbox/code/lexer.hpp>`): hand-written, incremental, one line at a time (`lexLine(line, inState) -> outState`), for Lua 5.4, Python 3.12, C and C++26, and C# 12 (`luaLexer()`, `lexerForName("python")`, `lexerForPath("main.cpp")`); a public interface, so a variant such as Luau is the host's. No tree-sitter.
 - **Highlighter**: re-lexes from an edited line until the lexer state matches again, the view first and the rest in idle slices of bounded lines and bytes, so typing in a 100 000-line file lexes a line.
