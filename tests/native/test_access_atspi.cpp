@@ -429,6 +429,41 @@ TEST_CASE("AT-SPI: localized names and the locale are in the app's language") {
     CHECK(first(okPath, kAction, "GetName", true, 0) == "click");
 }
 
+TEST_CASE("AT-SPI: a field's description ends with its max length, in the app's language") {
+    if (!haveBus()) return;
+    AtspiBusGuard guard(dbus::sessionAddress());
+    Rig rig;
+    auto& field = rig.canvas.add<TextField>();
+    field.setLabel("Nickname");
+    field.setMaxLength(12);
+    nd::forceScreenReaderForTesting(*rig.platform, true);
+    rig.frame();
+    rig.frame();
+    Client c;
+    REQUIRE(c.conn);
+    c.dest = rig.busName();
+    REQUIRE_FALSE(c.dest.empty());
+    const std::string path = rig.pathOf("Nickname");
+    REQUIRE_FALSE(path.empty());
+    const auto description = [&] { return c.strProperty(path, kAccessible, "Description"); };
+    CHECK(description() == "At most 12 characters");
+    CHECK(c.strProperty(kAppPath, kAccessible, "Description").empty());
+    field.setInvalidReason("Already taken");
+    rig.frame();
+    CHECK(description() == "Already taken, At most 12 characters");
+    field.setAccessibleDescription("Shown to others");
+    field.setMaxLength(1);
+    rig.frame();
+    CHECK(description() == "Shown to others, At most 1 character");
+    field.setMaxLength(12);
+    rig.ctx.setStrings(markedStrings());
+    rig.frame();
+    CHECK(description() == "<Shown to others, <At most 12 characters>>");
+    field.setReadOnly(true);
+    rig.frame();
+    CHECK(description() == "Shown to others");
+}
+
 TEST_CASE("AT-SPI: a client walks the dialog") {
     if (!haveBus()) return;
     AtspiBusGuard guard(dbus::sessionAddress());

@@ -124,12 +124,13 @@ std::optional<AccessRequest> androidActionRequest(const AccessSnapshot& snap, in
 
 // The packed node of WidgetBoxNative.a11yNode: an int[] with these indices (mirrored by
 // WidgetBoxAccessibility.N_*). rect: rectPx; selection: selectionStart16 / selectionEnd16; live:
-// the AccessLive's value (0 off, 1 polite, 2 assertive); labeledBy: the label's virtual id, -1 none.
+// the AccessLive's value (0 off, 1 polite, 2 assertive); labeledBy: the label's virtual id, -1 none;
+// maxLength: AccessInfo::maxLength, -1 none.
 namespace android_node {
 inline constexpr int kParent = 0, kRole = 1, kFlags = 2, kActions = 3, kLeft = 4, kTop = 5, kRight = 6,
                      kBottom = 7, kRowCount = 8, kColumnCount = 9, kRowIndex = 10, kColumnIndex = 11,
                      kSelectionStart = 12, kSelectionEnd = 13, kLive = 14, kLabeledBy = 15,
-                     kSize = 16;
+                     kMaxLength = 16, kSize = 17;
 }  // namespace android_node
 
 // The bits of its flags (mirrored by WidgetBoxAccessibility.F_*): AccessStates' flags in their
@@ -158,6 +159,7 @@ struct AndroidNodeFields {
     int selectionStart16 = -1, selectionEnd16 = -1;
     AccessLive live = AccessLive::Off;
     int labeledBy = -1;
+    int maxLength = -1;
 };
 
 // The node packed as android_node lays it out (its own parent, as the snapshot has it).

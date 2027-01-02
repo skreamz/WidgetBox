@@ -366,6 +366,7 @@ enum class StringId : std::uint16_t {
     TimeErrorOutside,        ///< `time.error.outside`
     TimeInvalid,             ///< `time.invalid`
     BindingNone,             ///< `binding.none`
+    AccessMaxLength,         ///< `access.max_length`, a counted text
     // A new id goes above Count, and its row in the same place of the table in strings.cpp (a
     // static_assert there compares the two).
     Count           ///< Not a text: how many there are.

@@ -719,7 +719,7 @@ private:
         const auto number = [&w](double d) { w.beginVariant("d").dbl(d).end(); };
         if (iface == kIfAccessible) {
             if (name == "Name") text(t.app ? appName() : infoOf(t).name);
-            else if (name == "Description") text(t.app ? std::string() : infoOf(t).description);
+            else if (name == "Description") text(t.app ? std::string() : descriptionText(infoOf(t), *stringsOf(t)));
             else if (name == "Parent") {
                 w.beginVariant("(so)");
                 writeParent(w, t);

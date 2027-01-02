@@ -364,6 +364,7 @@ public:
     /// that fits. Either way `rejected` fires. A composition's preedit is not counted until its
     /// commit. setText is never limited (the app stays in control), and neither are undo and
     /// redo; a field already past the limit refuses every insertion until it is short enough.
+    /// Screen readers are told the limit (AccessInfo::maxLength) while the field is not read-only.
     /// Emits nothing; the text is kept.
     TextField& setMaxLength(std::size_t clusters);
     /// The max length (0: none).

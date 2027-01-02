@@ -640,7 +640,7 @@ public:
             if (const std::string_view t = uiaLocalizedType(info.role, *f.snap->strings); !t.empty()) setString(ret, t);
             break;
         case UIA_HelpTextPropertyId:
-            if (!info.description.empty()) setString(ret, info.description);
+            if (const std::string t = descriptionText(info, *f.snap->strings); !t.empty()) setString(ret, t);
             break;
         case UIA_IsEnabledPropertyId: setBool(ret, !info.states.disabled); break;
         case UIA_HasKeyboardFocusPropertyId: setBool(ret, f.snap->focus == n.id); break;

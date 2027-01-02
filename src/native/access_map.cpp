@@ -174,6 +174,22 @@ std::string_view androidRoleDescription(const AccessInfo& info, const Strings& s
     return info.role == AccessRole::Link ? std::string_view(strings.get(StringId::AccessRoleLink)) : std::string_view{};
 }
 
+namespace {
+
+// `text`, then the node's max length in words.
+std::string withMaxLength(std::string text, const AccessInfo& info, const Strings& strings) {
+    if (info.maxLength < 0) return text;
+    std::string limit = strings.plural(StringId::AccessMaxLength, static_cast<std::uint64_t>(info.maxLength), {});
+    if (text.empty()) return limit;
+    return strings.format(StringId::AccessNameAndDescription, {{"name", text}, {"description", limit}});
+}
+
+}  // namespace
+
+std::string descriptionText(const AccessInfo& info, const Strings& strings) {
+    return withMaxLength(info.description, info, strings);
+}
+
 int headingLevel(const AccessInfo& info) {
     return info.role == AccessRole::Heading ? std::clamp(info.level, 0, 9) : 0;
 }
@@ -238,9 +254,11 @@ std::string iosValueText(const AccessInfo& info, const Strings& strings) {
 }
 
 std::string iosHintText(const AccessInfo& info, const Strings& strings) {
-    if (!info.states.invalid) return info.description;
-    if (info.description.empty()) return strings.get(StringId::AccessInvalid);
-    return strings.format(StringId::AccessDescriptionInvalid, {{"description", info.description}});
+    if (!info.states.invalid) return descriptionText(info, strings);
+    return withMaxLength(info.description.empty()
+                             ? strings.get(StringId::AccessInvalid)
+                             : strings.format(StringId::AccessDescriptionInvalid, {{"description", info.description}}),
+                         info, strings);
 }
 
 std::optional<AccessAction> iosScrollAction(int direction, bool fromRight) {

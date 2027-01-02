@@ -468,7 +468,9 @@ TextEdit& TextEdit::setReadOnly(bool on) {
 bool TextEdit::readOnly() const { return impl_->readOnly; }
 
 TextEdit& TextEdit::setMaxLength(std::size_t clusters) {
+    if (clusters == impl_->maxLength) return *this;
     impl_->maxLength = clusters;
+    notifyAccessibilityChanged();  // nothing is drawn
     return *this;
 }
 
@@ -3147,6 +3149,7 @@ void TextEdit::describeAccessibility(AccessInfo& out) const {
     out.role = AccessRole::TextArea;
     out.states.multiline = true;
     out.states.readOnly = d.readOnly;
+    if (!d.readOnly) out.maxLength = detail::accessMaxLength(d.maxLength);
     const TextDocument& src = *d.doc;
     if (const std::uint64_t stamp = accessibilityValueStamp(); out.valueRevision != stamp) {
         out.value = d.accessValue;

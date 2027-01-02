@@ -1476,6 +1476,7 @@ TEST_CASE("a11yNode packing round-trips through the pure packer") {
     n.selectionStart16 = 4;
     n.selectionEnd16 = 1;
     n.labeledBy = 9;
+    n.info.maxLength = 12;
 
     const std::vector<int> packed = nd::packAndroidNode(n);
     REQUIRE(packed.size() == static_cast<std::size_t>(nd::android_node::kSize));
@@ -1505,6 +1506,10 @@ TEST_CASE("a11yNode packing round-trips through the pure packer") {
     CHECK(nd::android_node::kLabeledBy == 15);
     CHECK(packed[nd::android_node::kLabeledBy] == 9);
     CHECK(f.labeledBy == 9);
+    // WidgetBoxAccessibility.N_MAX_LENGTH's index.
+    CHECK(nd::android_node::kMaxLength == 16);
+    CHECK(packed[nd::android_node::kMaxLength] == 12);
+    CHECK(f.maxLength == 12);
 
     // Every state flag on its own survives, and none leaks into another.
     bool AccessStates::*const flags[] = {&AccessStates::disabled, &AccessStates::focusable, &AccessStates::focused,
@@ -1541,6 +1546,7 @@ TEST_CASE("a11yNode packing round-trips through the pure packer") {
     CHECK(sf.live == AccessLive::Off);
     CHECK(sf.selectionStart16 == -1);
     CHECK(sf.labeledBy == -1);
+    CHECK(sf.maxLength == -1);
     // A short array unpacks to the defaults (the JNI side never makes one; Java checks the size).
     CHECK(nd::unpackAndroidNode(std::vector<int>{1, 2}).parent == nd::kAndroidHostViewId);
 }

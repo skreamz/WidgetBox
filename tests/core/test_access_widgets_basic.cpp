@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -660,6 +661,62 @@ TEST_CASE("TextField exposes role name value states and actions") {
     CHECK(f.act(t, AccessAction::SetText, set));  // empty clears the field
     REQUIRE(changes.size() == 3);
     CHECK(t.text().empty());
+}
+
+TEST_CASE("a text field tells its max length") {
+    using K = wb::AccessEvent::Kind;
+    Fixture f;
+    auto& t = f.col.add<wb::TextField>("abc");
+    t.setLabel("Name");
+    CHECK(describe(t).maxLength == -1);
+    t.setMaxLength(12);
+    CHECK(describe(t).maxLength == 12);
+    CHECK(describe(t).description.empty());  // the bridges put it in words, not the core
+    t.setReadOnly(true);
+    CHECK(describe(t).maxLength == -1);
+    t.setReadOnly(false);
+    t.setPassword(true);
+    CHECK(describe(t).maxLength == 12);  // says nothing of the text
+    t.setPassword(false);
+    t.setMaxLength(std::numeric_limits<std::size_t>::max());
+    CHECK(describe(t).maxLength == std::numeric_limits<int>::max());
+    t.setMaxLength(0);
+    CHECK(describe(t).maxLength == -1);
+
+    // The fields made of it.
+    auto& n = f.col.add<wb::NumberField>();
+    n.setMaxLength(4);
+    CHECK(describe(n).maxLength == 4);
+    auto& c = f.col.add<wb::ComboBox>();
+    c.setMaxLength(8);
+    CHECK(describe(c).maxLength == 8);
+    c.setReadOnly(true);
+    CHECK(describe(c).maxLength == -1);
+
+    // A reused description keeps no old limit.
+    wb::AccessInfo reused;
+    n.describeAccessibilityInto(reused);
+    t.describeAccessibilityInto(reused);
+    CHECK(reused.maxLength == -1);
+
+    // In the tree: a change is told once, the same limit again is not.
+    f.activate();
+    REQUIRE(f.tree().node(idOf(t)) != nullptr);
+    CHECK(f.tree().node(idOf(t))->info.maxLength == -1);
+    CHECK(f.tree().dump(f.win.id()).find("maxLength=12") == std::string::npos);
+    t.setMaxLength(12);
+    f.frame();
+    CHECK(f.bridge.count(K::NodeChanged, idOf(t)) == 1);
+    CHECK(f.tree().node(idOf(t))->info.maxLength == 12);
+    CHECK(f.tree().dump(f.win.id()).find("TextField \"Name\" value=\"abc\" maxLength=12 [") != std::string::npos);
+    f.bridge.clear();
+    t.setMaxLength(12);
+    f.frame();
+    CHECK(f.bridge.count(K::NodeChanged) == 0);
+    t.setReadOnly(true);
+    f.frame();
+    CHECK(f.bridge.count(K::NodeChanged, idOf(t)) == 1);
+    CHECK(f.tree().node(idOf(t))->info.maxLength == -1);
 }
 
 TEST_CASE("a password field exposes no text") {

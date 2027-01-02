@@ -9,7 +9,7 @@
 //   window's nodes in reading order, flattened; collapsed containers contribute none). An element
 //   holds its AccessNodeId and a weak back-pointer to the bridge object; its getters read the live
 //   tree (Context::accessibilityTree()->node) each time they are asked: label = name, value =
-//   value (a Switch without one, on iOS 17 and later: "1" or "0"), hint = description, traits
+//   value (a Switch without one, on iOS 17 and later: "1" or "0"), hint = iosHintText, traits
 //   from iosTraits (toggleButton only on iOS 17 and later), frame from the node rect (iosPointRect, then
 //   UIAccessibilityConvertFrameToScreenCoordinates). With no tree (the reader went off, or the
 //   Platform went) they read nothing.
@@ -212,7 +212,7 @@ bool readerRunning() { return UIAccessibilityIsVoiceOverRunning() || UIAccessibi
   wb::Context* ctx = [self wbContext];
   const wb::AccessNode* n = [self wbNode];
   if (!ctx || !n) return nil;
-  // The description, and ", invalid" for a node that holds a value it cannot accept.
+  // The description, ", invalid" for a node that holds a value it cannot accept, and the max length.
   const std::string text = wb::native::detail::iosHintText(n->info, ctx->strings());
   return text.empty() ? nil : nsString(text);
 }

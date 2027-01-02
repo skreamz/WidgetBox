@@ -405,3 +405,8 @@ time.invalid = "{segment}. {reason}"
 
 # A control of a game that has no key or button.
 binding.none = "Non défini"
+
+# How long the text of a field may be, for a screen reader.
+access.max_length.one = "Au plus {count} caractère"
+access.max_length.many = "Au plus {count} de caractères"
+access.max_length.other = "Au plus {count} caractères"

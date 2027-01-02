@@ -684,7 +684,7 @@ public:
     /// never trimmed and never character-filtered, they are refused as a whole (rejected fires,
     /// nothing changes, their selectionsAfter is not applied) when the result passes the limit
     /// and has more clusters than before (one that does not grow the text always passes), or when
-    /// the validator refuses the result.
+    /// the validator refuses the result. Screen readers are told the limit, as a TextField's.
     TextEdit& setMaxLength(std::size_t clusters);
     /// The max length (0: none).
     std::size_t maxLength() const;

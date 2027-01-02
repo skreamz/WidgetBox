@@ -267,7 +267,9 @@ TextField& TextField::setDropEnabled(bool on) {
 }
 
 TextField& TextField::setMaxLength(std::size_t clusters) {
+    if (clusters == maxLength_) return *this;
     maxLength_ = clusters;
+    notifyAccessibilityChanged();  // nothing is drawn
     return *this;
 }
 
@@ -1883,6 +1885,7 @@ void TextField::describeAccessibility(AccessInfo& out) const {
         out.selectionEnd = static_cast<int>(caret_);
     }
     out.states.readOnly = readOnly_;
+    if (!readOnly_) out.maxLength = detail::accessMaxLength(maxLength_);
     if (enabled()) {
         if (!readOnly_) out.actions.add(AccessAction::SetText);
         out.actions.add(AccessAction::SetSelection);

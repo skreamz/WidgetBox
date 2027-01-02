@@ -431,6 +431,39 @@ TEST_CASE("iOS hint text is the description, with \", invalid\" for an invalid n
     CHECK(nd::iosHintText(info, kEnglish) == "invalid");
 }
 
+TEST_CASE("the spoken description ends with the max length") {
+    const Strings marked = markedStrings();
+    AccessInfo info;
+    info.role = AccessRole::TextField;
+    CHECK(nd::descriptionText(info, kEnglish).empty());
+    info.description = "Your nickname";
+    CHECK(nd::descriptionText(info, kEnglish) == "Your nickname");
+    CHECK(nd::descriptionText(info, marked) == "Your nickname");
+
+    info.maxLength = 12;
+    CHECK(nd::descriptionText(info, kEnglish) == "Your nickname, At most 12 characters");
+    CHECK(nd::iosHintText(info, kEnglish) == "Your nickname, At most 12 characters");
+    CHECK(nd::descriptionText(info, marked) == "<Your nickname, <At most 12 characters>>");
+    info.description.clear();
+    CHECK(nd::descriptionText(info, kEnglish) == "At most 12 characters");
+    CHECK(nd::iosHintText(info, kEnglish) == "At most 12 characters");
+    CHECK(nd::descriptionText(info, marked) == "<At most 12 characters>");
+    info.maxLength = 1;
+    CHECK(nd::descriptionText(info, kEnglish) == "At most 1 character");
+
+    // After an invalid reason. Only iOS has no state for an invalid value, and says so in words.
+    info.maxLength = 12;
+    info.states.invalid = true;
+    CHECK(nd::descriptionText(info, kEnglish) == "At most 12 characters");
+    CHECK(nd::iosHintText(info, kEnglish) == "invalid, At most 12 characters");
+    info.description = "Already taken";
+    CHECK(nd::descriptionText(info, kEnglish) == "Already taken, At most 12 characters");
+    CHECK(nd::iosHintText(info, kEnglish) == "Already taken, invalid, At most 12 characters");
+
+    // Android has a field for it: its hint does not say it too.
+    CHECK(nd::androidHintText(info, kEnglish) == "Already taken");
+}
+
 TEST_CASE("iOS value text falls back to a range's percentage") {
     constexpr double inf = std::numeric_limits<double>::infinity();
     constexpr double nan = std::numeric_limits<double>::quiet_NaN();

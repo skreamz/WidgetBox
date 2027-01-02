@@ -398,3 +398,22 @@ TEST_CASE("a read-only TextEdit lists no SetText") {
     CHECK(f.act(AccessAction::SetSelection, sel));
     CHECK(f.te.selectedText() == "log");
 }
+
+TEST_CASE("a TextEdit tells its max length") {
+    using K = wb::AccessEvent::Kind;
+    Fixture f("a\nb");
+    CHECK(describe(f.te).maxLength == -1);
+    f.activate();
+    f.te.setMaxLength(200);
+    f.frame();
+    CHECK(f.bridge.count(K::NodeChanged, idOf(f.te)) == 1);
+    CHECK(describe(f.te).maxLength == 200);
+    f.te.setEnabled(false);
+    CHECK(describe(f.te).maxLength == 200);
+    f.te.setEnabled(true);
+    f.te.setReadOnly(true);
+    CHECK(describe(f.te).maxLength == -1);
+    f.te.setReadOnly(false);
+    f.te.setMaxLength(0);
+    CHECK(describe(f.te).maxLength == -1);
+}

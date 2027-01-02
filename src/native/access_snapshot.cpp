@@ -176,6 +176,7 @@ std::vector<int> packAndroidNode(const AccessSnapshotNode& n) {
     p[an::kSelectionEnd] = n.selectionEnd16;
     p[an::kLive] = static_cast<int>(n.info.live);
     p[an::kLabeledBy] = n.labeledBy;
+    p[an::kMaxLength] = n.info.maxLength;
     return p;
 }
 
@@ -202,6 +203,7 @@ AndroidNodeFields unpackAndroidNode(std::span<const int> packed) {
     f.selectionEnd16 = packed[an::kSelectionEnd];
     f.live = static_cast<AccessLive>(packed[an::kLive]);
     f.labeledBy = packed[an::kLabeledBy];
+    f.maxLength = packed[an::kMaxLength];
     return f;
 }
 
