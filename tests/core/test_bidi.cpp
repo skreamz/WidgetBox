@@ -408,6 +408,12 @@ TEST_CASE("keepLeftToRight: two lines") {
     CHECK(kept("+1\n-2") == "<+1>\n<-2>");
     CHECK(kept("+1\r\n-2\r\n") == "<+1>\r\n<-2>\r\n");
     CHECK(kept("\n\na\n\n") == "\n\n<a>\n\n");
+    // Line ends of several kinds in a row, and inside isolates of several kinds.
+    CHECK(kept("1\n\r2") == "<1>\n\r<2>");
+    CHECK(kept("1\r\r\n2\r") == "<1>\r\r\n<2>\r");
+    CHECK(kept("1\u2028\n2\n\u20283") == "<1>\u2028\n<2>\n\u2028<3>");
+    CHECK(kept("1 rAf2\r\n3>>4") == "<1 rAf2>>>\r\n<34>");
+    CHECK(kept("<r1\u2029f2\v>") == "<r1>>\u2029<f2>>\v");
     // Every place where the text layout or the direction rules see a line's end.
     int ends = 0, wrong = 0;
     for (char32_t cp = 1; cp <= 0xFFFF; ++cp) {
@@ -445,6 +451,47 @@ TEST_CASE("keepLeftToRight: unbalanced marks") {
     const std::string split = wb::keepLeftToRight("\xE2\u2069\x81\xA6 1");
     CHECK(split == "\u2066\xE2\u2066\u2069\x81\xA6 1\u2069");
     CHECK(wb::keepLeftToRight(split) == split);
+}
+
+TEST_CASE("keepLeftToRight: a second time changes nothing, whatever the lines hold") {
+    std::mt19937 rng(21);
+    const std::vector<std::string> kinds{"1", " ", "\u05D0", "\u2066", "\u2067", "\u2068", "\u2069", "\u202E", "\n",
+                                         "\r", "\v", "\u0085", "\u2028", "\u2029", "\xE2", "\x81", "\xA6"};
+    for (int n = 0; n < 5000; ++n) {
+        std::string text;
+        for (std::size_t k = 1 + rng() % 20; k > 0; --k) text += kinds[rng() % kinds.size()];
+        const std::string once = wb::keepLeftToRight(text);
+        CHECK(wb::keepLeftToRight(once) == once);
+    }
+}
+
+TEST_CASE("keepLeftToRight: a long text costs linear work") {
+    constexpr std::size_t kCount = 300000;
+    const auto times = [](std::string_view unit) {
+        std::string s;
+        s.reserve(unit.size() * kCount);
+        for (std::size_t k = 0; k < kCount; ++k) s += unit;
+        return s;
+    };
+    struct Case {
+        std::string text, expected;
+    };
+    for (const Case& c : {
+             Case{times("1\n"), times("\u20661\u2069\n")},  // many lines
+             Case{times("1"), "\u2066" + times("1") + "\u2069"},
+             Case{times("\n"), times("\n")},
+             Case{times("\u2066"), times("\u2066") + times("\u2069")},
+             Case{times("\u2067"), "\u2066" + times("\u2067") + times("\u2069") + "\u2069"},
+             Case{times("\u2069"), ""},
+             Case{times("\u2067\n"), times("\u2066\u2067\u2069\u2069\n")},
+         }) {
+        CAPTURE(c.text.substr(0, 4));
+        wb::detail::unicodeSteps() = 0;
+        const std::string got = wb::keepLeftToRight(c.text);
+        CHECK(wb::detail::unicodeSteps() >= c.text.size() / 4);
+        CHECK(wb::detail::unicodeSteps() <= 4 * c.text.size());
+        CHECK((got == c.expected));  // too long to print
+    }
 }
 
 TEST_CASE("keepLeftToRight: nothing in the text changes the order around it") {

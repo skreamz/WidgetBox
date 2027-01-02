@@ -516,6 +516,7 @@ bool endsLine(char32_t cp) {
 }  // namespace
 
 std::string keepLeftToRight(std::string_view text) {
+    detail::StepCount steps;  // code points, and the bytes that an insertion moves
     std::string out;
     out.reserve(text.size() + kOpen.size() + kClose.size());
     std::size_t start = 0;  // of the line, in `out`
@@ -525,6 +526,7 @@ std::string keepLeftToRight(std::string_view text) {
     const auto endLine = [&] {
         for (; open > 0; --open) out += kClose;
         if (out.size() > start && !whole && wholeEnd != out.size()) {
+            steps.n += out.size() - start;
             out.insert(start, kOpen);
             out += kClose;
         }
@@ -534,6 +536,7 @@ std::string keepLeftToRight(std::string_view text) {
     for (std::size_t i = 0; i < text.size();) {
         const std::size_t at = i;
         const char32_t cp = detail::decodeUtf8(text, i);
+        ++steps.n;
         if (endsLine(cp)) {
             endLine();
             out.append(text, at, i - at);

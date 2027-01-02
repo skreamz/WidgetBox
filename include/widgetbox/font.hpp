@@ -47,15 +47,18 @@ enum class TextDirection : std::uint8_t {
 /// widget shows nothing but such text, setTextDirection(TextDirection::LeftToRight) on it is enough,
 /// and leaves the text as it is.
 ///
-/// The marks (U+2066 and U+2069) are part of the text, though they take no room: a copy, a search, a
-/// maximum length and a comparison see them. Don't use it on text that is parsed later.
+/// For text that is shown, such as a label's: don't use it for the text of a field, or for text that is
+/// parsed or compared later. The marks (U+2066 and U+2069) take no room, but they are part of the text: a
+/// copy, a search and a maximum length see them, and Backspace deletes them one by one.
 ///
-/// Each line gets its own pair, with the line breaks outside, and an empty line gets none. Isolates left
-/// open in a line (U+2066 to U+2068) are closed at its end, and closing marks (U+2069) without an
-/// opening are dropped, so no mark in the text reaches past it. Other bytes stay as they are,
-/// invalid ones too. A line that is already kept left to right gets no second pair. A tab still moves
-/// the way the paragraph reads, so columns set with tabs need the widget's direction instead. Numbers in
-/// the digits U+0660 to U+0669 still follow each other from the right, as Arabic writes them.
+/// Each line gets its own pair, with the line breaks outside, and an empty line gets none. A line ends at any
+/// of Unicode's line and paragraph ends, a lone "\r" or U+2028 too. Isolates left open in a line (U+2066 to
+/// U+2068) are closed at its end, and closing marks (U+2069) without an opening are dropped, so no mark in
+/// the text reaches past it. Everything else stays, invalid bytes too. The older marks U+202A to U+202E also
+/// stay, and still turn the order inside the piece. A line that is already kept left to right gets no
+/// second pair. A tab still moves the way the paragraph reads, so columns set with tabs need the widget's
+/// direction instead. Numbers in the digits U+0660 to U+0669 still follow each other from the right, as
+/// Arabic writes them.
 std::string keepLeftToRight(std::string_view text);
 
 /// Finds the words in text that is written without spaces and needs a dictionary for it: Thai, Lao,
