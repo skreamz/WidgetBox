@@ -671,6 +671,38 @@ TEST_CASE("the inspector's Name field renames and refuses what the hierarchy ref
     CHECK(f.doc().scene().find(play)->name == "Start");
 }
 
+TEST_CASE("a text typed in the inspector is one undo entry, and none when it ends as it began") {
+    Fixture f("inspector-text");
+    const NodeId play = f.node("Play").id;
+    f.doc().select({play});
+    f.step();
+    auto* field = dynamic_cast<wb::TextField*>(f.editor->inspector().rowFor({"text"})->editor());
+    REQUIRE(field);
+    const std::size_t entries = f.doc().undo().count();
+    // Enter takes the text; the focus leaving after it takes nothing more.
+    f.ui.click(*field);
+    field->selectAll();
+    f.ui.type("Start");
+    f.ui.key(Key::Enter);
+    f.ui.key(Key::Tab);
+    CHECK(f.doc().undo().count() == entries + 1);
+    CHECK(f.doc().scene().find(play)->text == "Start");
+    // Without Enter, the focus leaving takes it.
+    f.ui.click(*field);
+    field->selectAll();
+    f.ui.type("Go");
+    f.ui.key(Key::Tab);
+    CHECK(f.doc().undo().count() == entries + 2);
+    CHECK(f.doc().scene().find(play)->text == "Go");
+    // An edit taken back is none.
+    f.ui.click(*field);
+    f.ui.type("X");
+    f.ui.key(Key::Backspace);
+    f.ui.key(Key::Enter);
+    f.ui.key(Key::Tab);
+    CHECK(f.doc().undo().count() == entries + 2);
+}
+
 TEST_CASE("cut, copy, paste, duplicate and select all edit the scene") {
     Fixture f("clipboard");
     const std::size_t count = f.editor->hierarchy().count();

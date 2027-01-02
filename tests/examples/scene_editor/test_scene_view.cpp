@@ -1,8 +1,10 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -10,7 +12,9 @@
 #include "core/document.hpp"
 #include "core/geometry.hpp"
 #include "core/scene_view.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/skin.hpp"
 #include "widgetbox/test_driver.hpp"
 #include "widgetbox/theme.hpp"
@@ -384,4 +388,74 @@ TEST_CASE("SceneView play mode: a TextField reports its text once, on Enter or f
     v.ui.click(v.centre("PlayerName"));
     v.ui.click(v.centre("Play"));
     CHECK(v.activity.size() == 4);
+}
+
+TEST_CASE("SceneView play mode: a TextField whose text did not change reports nothing") {
+    View v;
+    v.view->setPlay(true);
+    v.step();
+    v.ui.click(v.centre("PlayerName"));
+    v.ui.key(Key::Enter);
+    CHECK(v.activity.empty());
+    // An edit taken back is none, for Enter and for the focus leaving.
+    v.ui.type("X");
+    v.ui.key(Key::Backspace);
+    v.ui.key(Key::Enter);
+    CHECK(v.activity.empty());
+    v.ui.type("X");
+    v.ui.key(Key::Backspace);
+    v.ui.click(v.centre("Play"));
+    CHECK(v.activity == std::vector<std::string>{"Button 'Play' clicked"});
+}
+
+TEST_CASE("SceneView play mode: text dragged out of a TextField is reported, and edits no document") {
+    View v;
+    const std::size_t entries = v.doc.undo().count();
+    v.view->setPlay(true);
+    v.step();
+    auto* field = dynamic_cast<wb::TextField*>(v.view->widgetFor(v.node("PlayerName").id));
+    REQUIRE(field);
+    // A place that takes the text, and the focus from the field, before the field deletes it.
+    v.view->widgetFor(v.node("Icon").id)
+        ->setDropHandler({.over = [](const wb::DragEvent&) { return wb::DropAction::Move; },
+                          .drop =
+                              [&v](const wb::DragEvent&, wb::DropAction) {
+                                  v.win.clearFocus();
+                                  return true;
+                              }});
+    v.ui.click(v.centre("PlayerName"));
+    field->selectAll();
+    v.ui.wait(1);  // the next press is no double click
+    const wb::Rect r = v.view->designToView(nodeRect(v.node("PlayerName")));
+    v.ui.drag(wb::Vec2{r.x + 20, r.y + r.h / 2}, v.centre("Icon"));
+    v.step();
+    REQUIRE(field->text().empty());
+    CHECK(v.activity == std::vector<std::string>{"TextField 'PlayerName' "});
+    CHECK(v.doc.undo().count() == entries);
+    CHECK(v.node("PlayerName").text == "Player 1");
+}
+
+TEST_CASE("SceneView play mode: a screen reader's text for a TextField is reported at once") {
+    struct Bridge : wb::AccessibilityBridge {
+        void accessibilityEvents(wb::AccessTree&, std::span<const wb::AccessEvent>) override {}
+    } bridge;
+    View v;
+    v.ctx.setAccessibilityBridge(&bridge);
+    v.ctx.setScreenReaderActive(true);
+    v.view->setPlay(true);
+    v.step();
+    const wb::Widget& field = *v.view->widgetFor(v.node("PlayerName").id);
+    const auto setText = [&](std::string text) {
+        wb::AccessArgs args;
+        args.text = std::move(text);
+        REQUIRE(v.ctx.requestAccessibilityAction(wb::AccessNodeId{field.serial(), 0}, wb::AccessAction::SetText, args));
+        v.step();
+        v.step();
+    };
+    setText("Mole");
+    CHECK(v.activity == std::vector<std::string>{"TextField 'PlayerName' Mole"});
+    setText("Mole");
+    CHECK(v.activity.size() == 1);
+    CHECK(v.node("PlayerName").text == "Player 1");  // the scene keeps its own
+    v.ctx.setAccessibilityBridge(nullptr);
 }

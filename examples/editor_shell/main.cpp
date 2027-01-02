@@ -27,7 +27,7 @@
 //   resize it by its edges), double-click a tab to maximise it, right-click a tab for its menu
 //   (Maximize, Float, Dock Back, Dock To..., Close).
 // - The Console is a read-only TextEdit (Layer 2e-1): each status message is appended as its
-//   newest line (appendText, wrapped to the panel, the oldest lines dropped past 10 000); select
+//   newest line (appendLine, wrapped to the panel, the oldest lines dropped past 10 000); select
 //   and copy work, and Primary+C with nothing selected copies the caret's line. Notes is an
 //   editable TextEdit, wrapped: undo and redo of its own, several carets (Alt+click,
 //   Alt+Shift+drag for a column), and its find bar (Primary+F; Primary+H with the replace row).
@@ -926,18 +926,17 @@ int main(int, char*[]) try {
     log.setReadOnly(true).setLineLimit(10000).setWrapMode(wb::WrapMode::Viewport);
     log.setAccessibleName("Log");
     log.layout().stretch = 1;
-    log.appendText("Ready");
+    log.appendLine("Ready");
     scene.activate();
 
     auto& statusLine = page.add<wb::Row>();
     auto& status = statusLine.add<wb::Label>("Ready");
     status.setTag("muted");
     status.layout().stretch = 1;
-    // Each message is the status line's text and the Console's newest line (no line break after
-    // it, so the last line is the newest message).
+    // Each message is the status line's text and the Console's newest line.
     auto say = [&status, &log](const std::string& text) {
         status.setText(text);
-        log.appendText(log.document().length() > 0 ? "\n" + text : text);
+        log.appendLine(text);
     };
 
 #if WB_SHELL_HAS_LSP
