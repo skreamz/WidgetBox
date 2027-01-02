@@ -96,7 +96,8 @@ std::string formatHexColor(ColorF c, bool withAlpha);
 /// - each arrow-key press on the focused area (Left/Right saturation, Up/Down value, 0.01, 0.1
 ///   with Shift) or strip (Left/Right: hue by 1, alpha by 0.01, ten times that with Shift) that
 ///   changes the colour;
-/// - a hex entry committed by Enter or blur (blur from afterLayout()) that differs from the colour
+/// - a hex entry committed as TextField::committed says (Enter, blur, a screen reader's SetText, an
+///   edit without the focus) that differs from the colour
 ///   (a bad entry reverts with no signal; Escape while it differs reverts it and is consumed); an
 ///   entry without an alpha part keeps the alpha;
 /// - every session of a channel field (typing, scrubbing it or its DragLabel, Up/Down),

@@ -21,6 +21,7 @@
 #include "popup_focus.hpp"
 #include "number_text.hpp"
 #include "property_grid_internal.hpp"
+#include "widgetbox/accessibility.hpp"
 #include "widgetbox/color_picker.hpp"
 #include "widgetbox/combo_box.hpp"
 #include "widgetbox/context.hpp"
@@ -91,6 +92,13 @@ public:
             if (*alive) flushOwed();
         });
         onSubmit([this](const std::string&) { commit(); });
+        // An edit without the focus (an edit command, a selection dragged out): no blur will follow.
+        // Owed from here on, so that a refresh from an app's `changed` handler keeps the text.
+        changed.connect([this](const std::string&) {
+            if (hasFocus()) return;
+            commitOwed_ = true;
+            requestAfterLayout();
+        });
         blurred.connect([this] {
             if (text() == shown_) return;
             commitOwed_ = true;  // a blur may come from a removal or a hide: commit from afterLayout()
@@ -138,20 +146,22 @@ protected:
         TextField::focusChanged(gained);
         if (gained) commitOwed_ = false;  // back (from a popup anchored here): the entry goes on
     }
-    void internalCommandEdited() override {
-        if (hasFocus()) return;
-        commitOwed_ = true;
-        requestAfterLayout();
+    // SetText commits as Enter does, after the handlers of `committed`, which may tidy the text.
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override {
+        const std::shared_ptr<bool> alive = alive_;
+        if (!TextField::performAccessibilityAction(action, args)) return false;
+        if (action == AccessAction::SetText && *alive && !removalPendingFor(*this)) commit();  // last: user code
+        return true;
     }
 
 private:
     void flushOwed() {
         if (!commitOwed_ || internalFocusHeld()) return;  // in its menu, as while it has the focus
-        commitOwed_ = false;
         commit();
     }
 
     void commit() {
+        commitOwed_ = false;
         if (text() == shown_ || !visible() || !enabled()) return;
         std::string t = text();
         shown_ = t;
@@ -179,6 +189,12 @@ public:
             if (*alive) flushOwed();
         });
         addPlugin(std::make_shared<CommitKey>());
+        // An edit without the focus (a selection dragged out): no blur will follow.
+        edited.connect([this] {
+            if (focusInside_) return;
+            commitOwed_ = true;
+            requestAfterLayout();
+        });
         // The row's items follow the editing items, so the row menu is reachable from the text
         // and from the Menu key; each one first commits the typed text (as a blur would).
         contextMenuOpening.connect([this, ctxAlive = PropertyEditorAccess::token(ctx)](Menu& m, TextPosition) {
@@ -227,7 +243,15 @@ protected:
     void afterLayout() override {
         const std::shared_ptr<bool> alive = alive_;
         TextEdit::afterLayout();
-        if (*alive) flushOwed();
+        if (*alive && !removalPendingFor(*this)) flushOwed();
+    }
+
+    // SetText commits as Primary+Enter does, after the handlers of `edited`, which may tidy the text.
+    bool performAccessibilityAction(AccessAction action, const AccessArgs& args) override {
+        const std::shared_ptr<bool> alive = alive_;
+        if (!TextEdit::performAccessibilityAction(action, args)) return false;
+        if (action == AccessAction::SetText && *alive && !removalPendingFor(*this)) commit();  // last: user code
+        return true;
     }
 
     void focusWithinChanged(bool inside) override {
@@ -398,7 +422,9 @@ public:
             shown_ = t;
             ctx_.apply(PropertyValue(t));
         });
-        // ComboBox commits a blur's text from afterLayout(); until then it is owed.
+        // ComboBox commits a blur's text, and an edit's without the focus, from afterLayout(); until
+        // then it is owed.
+        changed.connect([this](const std::string&) { owed_ = !hasFocus() && text() != shown_; });
         blurred.connect([this] { owed_ = text() != shown_; });
         focused.connect([this] { owed_ = false; });  // back (from its menu): the entry goes on
         addRowItems(*this, ctx, [this, alive = alive_] {

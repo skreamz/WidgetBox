@@ -13,6 +13,7 @@
 #include <variant>
 #include <vector>
 
+#include "recording_access_bridge.hpp"
 #include "test_support.hpp"
 #include "widgetbox/color_picker.hpp"
 #include "widgetbox/combo_box.hpp"
@@ -950,4 +951,148 @@ TEST_CASE("a text row removed by its field's committed applies nothing afterward
             CHECK(f.sets.empty());
             CHECK(f.begins.empty());
         }
+}
+
+TEST_CASE("a screen reader's SetText on a text row applies once, with and without the focus") {
+    for (const bool combo : {false, true})
+        for (const bool focused : {false, true})
+            for (const bool tidies : {false, true}) {
+                CAPTURE(combo);
+                CAPTURE(focused);
+                CAPTURE(tidies);
+                Fixture f({PropertyValue(std::string("Ann"))});
+                PropertyDesc d = f.desc("name", PropertyType::String);
+                if (combo) d.meta.suggestions = {"Ann", "Cid"};
+                f.show(d);
+                auto& tf = f.editor<wb::TextField>("name");
+                auto& other = f.col.add<wb::Button>("other");
+                if (tidies)
+                    tf.onChange([&tf](const std::string& s) {
+                        if (!s.ends_with('!')) tf.setText(s + "!");
+                    });
+                const std::string want = tidies ? "Bob!" : "Bob";
+                if (focused) tf.focus();
+                f.ctx.update(0);
+                REQUIRE(wb::test::readerSetsText(f.ctx, tf, "Bob"));
+                REQUIRE(f.sets.size() == 1);
+                CHECK(std::get<std::string>(f.values[0]) == want);
+                CHECK(tf.text() == want);
+                CHECK(f.ends == std::vector<bool>{true});
+                // Nothing is left for Enter, Escape and the blur.
+                tf.focus();
+                f.key(Key::Enter);
+                f.key(Key::Escape);
+                other.focus();
+                f.ctx.update(0);
+                f.ctx.update(0);
+                CHECK(f.sets.size() == 1);
+                CHECK(f.begins.size() == 1);
+                CHECK(tf.text() == want);
+            }
+}
+
+TEST_CASE("a text that a committed handler tidies is applied once, as tidied") {
+    Fixture f({PropertyValue(std::string("Ann"))});
+    f.show(f.desc("name", PropertyType::String));
+    auto& tf = f.editor<wb::TextField>("name");
+    tf.onCommit([&tf](const std::string& s) { tf.setText(s + "!"); });
+    REQUIRE(wb::test::readerSetsText(f.ctx, tf, "Bob"));
+    f.ctx.update(0);
+    REQUIRE(f.sets.size() == 1);
+    CHECK(std::get<std::string>(f.values[0]) == "Bob!");
+}
+
+TEST_CASE("text dragged out of a text row without the focus is applied once") {
+    for (const bool combo : {false, true})
+        for (const bool refreshes : {false, true}) {
+            CAPTURE(combo);
+            CAPTURE(refreshes);
+            Fixture f({PropertyValue(std::string("hello world"))});
+            PropertyDesc d = f.desc("name", PropertyType::String);
+            if (combo) d.meta.suggestions = {"Ann", "Cid"};
+            f.show(d);
+            auto& tf = f.editor<wb::TextField>("name");
+            // The app reads every value again when it hears of the change.
+            if (refreshes) tf.onChange([&f](const std::string&) { f.grid.refresh(); });
+            f.source.setDropHandler({.over = [](const wb::DragEvent&) { return DropAction::Move; },
+                                     .drop =
+                                         [&f](const wb::DragEvent&, DropAction) {
+                                             f.win.clearFocus();
+                                             return true;
+                                         }});
+            tf.focus();
+            tf.setSelection(0, 6);
+            f.ctx.update(0);
+            const wb::Vec2 from{tf.bounds().x + 8 + 8.4f * 2.5f, tf.bounds().center().y};
+            f.ptr(PointerAction::Down, from);
+            f.ptr(PointerAction::Move, {from.x + 30, from.y});
+            f.ptr(PointerAction::Move, f.source.bounds().center());
+            f.ptr(PointerAction::Up, f.source.bounds().center());
+            f.ctx.update(0);
+            CHECK(tf.text() == "world");
+            REQUIRE(f.sets.size() == 1);
+            CHECK(std::get<std::string>(f.values[0]) == "world");
+            CHECK(f.ends == std::vector<bool>{true});
+        }
+}
+
+TEST_CASE("a refused SetText on a text row stays with its message, and Escape shows the value") {
+    for (const bool focused : {false, true}) {
+        CAPTURE(focused);
+        Fixture f({PropertyValue(std::string("Ann"))});
+        PropertyDesc d = f.desc("name", PropertyType::String);
+        int asked = 0;
+        d.meta.validate = [&asked](const PropertyValue& v) -> std::optional<std::string> {
+            ++asked;
+            if (std::get<std::string>(v) == "Bob") return "taken";
+            return std::nullopt;
+        };
+        f.show(d);
+        auto& tf = f.editor<wb::TextField>("name");
+        if (focused) tf.focus();
+        REQUIRE(wb::test::readerSetsText(f.ctx, tf, "Bob"));
+        CHECK(f.row("name").context().refusal() == std::optional<std::string>("taken"));
+        CHECK(asked == 1);
+        f.ctx.update(0);
+        tf.focus();
+        f.key(Key::Enter);  // asks nothing again: the text is the one refused
+        CHECK(asked == 1);
+        CHECK(tf.text() == "Bob");
+        f.key(Key::Escape);
+        CHECK(tf.text() == "Ann");
+        CHECK_FALSE(f.row("name").context().refusal().has_value());
+        CHECK(f.sets.empty());
+    }
+}
+
+TEST_CASE("a SetText whose setter or committed handler removes the text row") {
+    for (const bool combo : {false, true})
+        for (const bool inSetter : {false, true})
+            for (const bool whole : {false, true}) {
+                CAPTURE(combo);
+                CAPTURE(inSetter);
+                CAPTURE(whole);
+                Fixture f({PropertyValue(std::string("Ann"))});
+                PropertyDesc d = f.desc("name", PropertyType::String);
+                if (combo) d.meta.suggestions = {"Ann", "Cid"};
+                const auto removeIt = [&f, whole] {
+                    if (whole) f.grid.remove();
+                    else f.row("name").remove();
+                };
+                int sets = 0;
+                d.set = [&](std::size_t, const PropertyValue&) {
+                    ++sets;
+                    if (inSetter) removeIt();
+                };
+                f.show(d);
+                auto& tf = f.editor<wb::TextField>("name");
+                bool gone = false;
+                tf.destroyed.connect([&gone] { gone = true; });
+                if (!inSetter) tf.onCommit([&](const std::string&) { removeIt(); });
+                REQUIRE(wb::test::readerSetsText(f.ctx, tf, "Bob"));
+                f.ctx.update(0);
+                CHECK(gone);
+                // A ComboBox applies as it commits, before the app's own handlers.
+                CHECK(sets == (inSetter || combo ? 1 : 0));
+            }
 }

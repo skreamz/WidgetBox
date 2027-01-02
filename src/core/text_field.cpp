@@ -1899,7 +1899,9 @@ bool TextField::performAccessibilityAction(AccessAction action, const AccessArgs
         if (!enabled() || readOnly_) return false;
         const std::weak_ptr<int> token = alive_;
         replaceAllAsPaste(args.text);
-        if (!token.expired() && !removalPendingFor(*this)) internalCommitText();
+        if (token.expired() || removalPendingFor(*this)) return true;
+        commitOwed_ = false;  // without the focus the edit owed one: this is it
+        internalCommitText();
         return true;
     }
     case AccessAction::SetSelection: {

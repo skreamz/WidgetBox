@@ -475,7 +475,9 @@ private:
 /// - "bool" a Checkbox; "int" and "float" a NumberField (the meta's range, step, drag speed and,
 ///   for "float", decimals) scrubbed by the row's DragLabel;
 /// - "string" a TextField (commits on Enter, Tab-away and blur; Escape reverts the typed text),
-///   or with meta.suggestions a ComboBox of them (a chosen item or committed text applies);
+///   or with meta.suggestions a ComboBox of them (a chosen item or committed text applies). An edit
+///   that no blur follows applies too: a screen reader's SetText at once, and one without the focus,
+///   such as text dragged out, in the same update;
 /// - "enum" a Dropdown of meta.enumItems' names (choosing one applies its value); a value no
 ///   item has shows "(<value>)" as its placeholder, with nothing selected;
 /// - "flags" a Button showing the set items' names joined by ", " ("(none)" for 0) that opens a
@@ -496,15 +498,16 @@ private:
 ///   tall as its text from 1 to 8 rows (setHeightInLines(1, 8)), then scrolling; Tab and
 ///   Shift+Tab leave it (setTabMovesFocus). Enter inserts a line break. It commits the text
 ///   (apply, one edit "Edit <label>", one UndoStack entry) on blur and on Primary+Enter, when the
-///   text differs from the value shown. Blur means focus leaving the editor, its find bar and
-///   the popups anchored at it (its context menu, popups opened through openPopupAt): while such
-///   a popup holds focus the gesture goes on, and the commit runs when the focus goes anywhere but
-///   back to the editor. Escape with changed text restores the value (consumed), otherwise it
-///   bubbles. Its own Primary+Z undoes inside the text while it is focused; a commit keeps the
-///   caret, the selections and that history. Its context menu (a context click on the text, or
-///   the Menu key) holds the TextEdit's editing items, a separator, then the row menu's items
-///   ("Copy Value", "Paste Value", "Reset to Default", the array items), each of which first
-///   commits the typed text. Read-only rows make it read-only as well as disabled.
+///   text differs from the value shown, and after an edit that no blur follows (as "string").
+///   Blur means focus leaving the editor, its find bar and the popups anchored at it (its context
+///   menu, popups opened through openPopupAt): while such a popup holds focus the gesture goes
+///   on, and the commit runs when the focus goes anywhere but back to the editor. Escape with
+///   changed text restores the value (consumed), otherwise it bubbles. Its own Primary+Z undoes
+///   inside the text while it is focused; a commit keeps the caret, the selections and that
+///   history. Its context menu (a context click on the text, or the Menu key) holds the
+///   TextEdit's editing items, a separator, then the row menu's items ("Copy Value", "Paste
+///   Value", "Reset to Default", the array items), each of which first commits the typed text.
+///   Read-only rows make it read-only as well as disabled.
 /// A reused row re-applies the meta to its editor; an enum or flags editor whose items changed, a
 /// vector editor whose component count changed and a string editor whose suggestions appeared or
 /// went are built again by the same built-in (focus inside the old editor moves to the new one).

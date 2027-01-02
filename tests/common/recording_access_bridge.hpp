@@ -7,9 +7,12 @@
 #include <functional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "widgetbox/accessibility.hpp"
+#include "widgetbox/context.hpp"
+#include "widgetbox/widget.hpp"
 
 namespace wb::test {
 
@@ -55,5 +58,21 @@ struct RecordingAccessBridge : AccessibilityBridge {
         calls = 0;
     }
 };
+
+// A screen reader sets w's text: the request and the update that runs it. False when the node takes
+// no request. The context has no bridge before and after.
+inline bool readerSetsText(Context& ctx, const Widget& w, std::string text) {
+    RecordingAccessBridge bridge;
+    ctx.setAccessibilityBridge(&bridge);
+    ctx.setScreenReaderActive(true);
+    ctx.update(0);
+    AccessArgs args;
+    args.text = std::move(text);
+    const bool sent = ctx.requestAccessibilityAction(AccessNodeId{w.serial(), 0}, AccessAction::SetText, args);
+    ctx.update(0);
+    ctx.setScreenReaderActive(false);
+    ctx.setAccessibilityBridge(nullptr);
+    return sent;
+}
 
 }  // namespace wb::test

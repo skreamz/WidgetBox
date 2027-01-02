@@ -49,7 +49,9 @@ class DateCalendar;
 ///   names in either ASCII case (dateNames() as it is at construction, at setFormat and at a
 ///   change of the strings or the region).
 /// - Enter (after the field's `submitted`) and focus leaving the text field (from afterLayout()
-///   in the same update; focus changes run no user code) commit the text: empty text commits
+///   in the same update; focus changes run no user code) commit the text, and so does an edit that no
+///   focus loss follows: a screen reader's SetText, or one without the focus, such as text dragged
+///   out (from afterLayout() too). Empty text commits
 ///   nullopt; text that Date::parse reads with format() and that lies in the range commits that
 ///   date, and the text is rewritten as format() writes it ("5 march 2027" becomes "5 March
 ///   2027"). Other text commits nothing and leaves the field invalid (below). Text that is still

@@ -1140,3 +1140,20 @@ TEST_CASE("ScrollArea exposes role name value states and actions") {
     CHECK_FALSE(info.actions.has(AccessAction::ScrollForward));
     CHECK_FALSE(info.actions.has(AccessAction::ScrollBackward));
 }
+
+TEST_CASE("SetText and Expand sent to a ComboBox before one update leave its list open") {
+    Fixture f;
+    auto& c = f.col.add<wb::ComboBox>(std::vector<std::string>{"Arial", "Courier"}, "Arial");
+    std::vector<std::string> commits;
+    c.onCommit([&](const std::string& t) { commits.push_back(t); });
+    f.frame();
+    f.activate();
+    wb::AccessArgs set;
+    set.text = "Courier";
+    REQUIRE(f.ctx.requestAccessibilityAction(idOf(c), AccessAction::SetText, set));
+    REQUIRE(f.ctx.requestAccessibilityAction(idOf(c), AccessAction::Expand));
+    f.frame();
+    f.frame();
+    CHECK(c.isOpen());
+    CHECK(commits == std::vector<std::string>{"Courier"});
+}

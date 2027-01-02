@@ -14,6 +14,7 @@
 #include "widgetbox/context.hpp"
 #include "widgetbox/date_field.hpp"
 #include "widgetbox/date_time.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/popup.hpp"
 #include "widgetbox/test_driver.hpp"
@@ -1896,5 +1897,88 @@ TEST_CASE("DateField: removed by its text field's committed, it emits no dateCha
         CHECK(gone);
         CHECK(commits == 1);
         CHECK(f.changed.empty());
+    }
+}
+
+TEST_CASE("DateField: a screen reader's SetText on its text field commits the date, once") {
+    for (const bool focused : {false, true})
+        for (const bool tidies : {false, true}) {
+            CAPTURE(focused);
+            CAPTURE(tidies);
+            DateFixture f;
+            wb::TextField& t = f.df.textField();
+            if (!focused) f.other.focus();
+            f.ctx.update(0);
+            if (tidies) t.onCommit([&t](const std::string& s) { t.setText(s + "-04"); });
+            REQUIRE(wb::test::readerSetsText(f.ctx, t, tidies ? "2026-03" : "2026-03-04"));
+            CHECK(f.changed == std::vector<std::optional<Date>>{Date{2026, 3, 4}});
+            f.ctx.update(0);
+            t.focus();
+            f.key(wb::Key::Enter);
+            f.key(wb::Key::Escape);
+            f.other.focus();
+            f.ctx.update(0);
+            CHECK(f.changed.size() == 1);
+            CHECK(t.text() == "2026-03-04");
+            CHECK(t.invalidReason().empty());
+        }
+}
+
+TEST_CASE("DateField: a screen reader's text that is no date gives the reason and keeps the date") {
+    for (const bool focused : {false, true}) {
+        CAPTURE(focused);
+        DateFixture f;
+        wb::TextField& t = f.df.textField();
+        if (!focused) f.other.focus();
+        f.ctx.update(0);
+        REQUIRE(wb::test::readerSetsText(f.ctx, t, "2026-13"));
+        f.ctx.update(0);
+        CHECK_FALSE(t.invalidReason().empty());
+        CHECK(t.text() == "2026-13");
+        CHECK(f.changed.empty());
+        CHECK(f.df.date() == Date{2026, 12, 22});
+    }
+}
+
+TEST_CASE("DateField: text dragged out of its text field without the focus commits") {
+    DateFixture f;
+    auto& target = f.col.add<wb::Panel>();
+    target.layout().preferred = wb::Size{200, 40};
+    wb::TextField& t = f.df.textField();
+    // The focus goes while the drag runs, so the blur is paid before the text is deleted.
+    target.setDropHandler({.over =
+                               [&f](const wb::DragEvent&) {
+                                   f.win.clearFocus();
+                                   return wb::DropAction::Move;
+                               },
+                           .drop = [](const wb::DragEvent&, wb::DropAction) { return true; }});
+    t.selectAll();
+    f.ctx.update(0);
+    const auto ptr = [&f](wb::PointerAction a, wb::Vec2 p) {
+        f.ctx.queueEvent(f.win.id(), wb::PointerEvent{a, wb::PointerType::Mouse, p});
+        f.ctx.update(0);
+    };
+    const wb::Vec2 from{t.bounds().x + 30, t.bounds().center().y}, to = target.bounds().center();
+    ptr(wb::PointerAction::Down, from);
+    ptr(wb::PointerAction::Move, {from.x + 30, from.y});
+    ptr(wb::PointerAction::Move, to);
+    ptr(wb::PointerAction::Up, to);
+    f.ctx.update(0);
+    CHECK(t.text().empty());
+    CHECK(f.changed == std::vector<std::optional<Date>>{std::nullopt});
+}
+
+TEST_CASE("DateField: removed by a handler of a SetText") {
+    for (const bool byDate : {false, true}) {
+        CAPTURE(byDate);
+        DateFixture f;
+        bool gone = false;
+        f.df.destroyed.connect([&gone] { gone = true; });
+        if (byDate) f.df.onDateChanged([&f](std::optional<Date>) { f.df.remove(); });
+        else f.df.textField().onCommit([&f](const std::string&) { f.df.remove(); });
+        REQUIRE(wb::test::readerSetsText(f.ctx, f.df.textField(), "2026-03-04"));
+        f.ctx.update(0);
+        CHECK(gone);
+        CHECK(f.changed.size() == (byDate ? 1u : 0u));
     }
 }

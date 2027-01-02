@@ -9,9 +9,11 @@
 #include <variant>
 #include <vector>
 
+#include "recording_access_bridge.hpp"
 #include "test_support.hpp"
 #include "widgetbox/color_picker.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/drag_drop.hpp"
 #include "widgetbox/layout.hpp"
 #include "widgetbox/number_field.hpp"
 #include "widgetbox/popup.hpp"
@@ -1147,4 +1149,60 @@ TEST_CASE("ColorButton editing is true from the first change until the session e
     CHECK_FALSE(f.cb.isOpen());
     CHECK_FALSE(f.cb.editing());
     CHECK(f.rec.ended == std::vector<bool>{false, true});
+}
+
+TEST_CASE("a screen reader's SetText on the picker's hex field sets the colour, as one session") {
+    for (const bool focused : {false, true}) {
+        CAPTURE(focused);
+        PickerFixture f;
+        wb::TextField* hex = hexField(f.picker);
+        REQUIRE(hex);
+        if (focused) hex->focus();
+        REQUIRE(wb::test::readerSetsText(f.ctx, *hex, "#00ff00"));
+        CHECK(f.picker.color() == ColorF{0, 1, 0, 1});
+        CHECK(hex->text() == "#00FF00FF");
+        hex->focus();
+        f.key(Key::Enter);
+        f.key(Key::Escape);
+        f.win.clearFocus();
+        f.ctx.update(0);
+        CHECK(f.rec.begun == 1);
+        CHECK(f.rec.ended == std::vector<bool>{true});
+        // Text that is no colour goes back, as at Enter.
+        REQUIRE(wb::test::readerSetsText(f.ctx, *hex, "zzz"));
+        CHECK(hex->text() == "#00FF00FF");
+        CHECK(f.rec.begun == 1);
+    }
+}
+
+TEST_CASE("text dragged out of the picker's hex field without the focus sets the colour") {
+    PickerFixture f;
+    f.picker.setColor({1, 0, 0, 1});
+    auto& target = f.win.overlay().add<wb::Panel>();
+    target.layout().preferred = wb::Size{30, 30};
+    target.layout().margin = {380, 600, 0, 0};
+    f.ctx.update(0);
+    wb::TextField* hex = hexField(f.picker);
+    REQUIRE(hex);
+    target.setDropHandler({.over = [](const wb::DragEvent&) { return wb::DropAction::Move; },
+                           .drop =
+                               [&f](const wb::DragEvent&, wb::DropAction) {
+                                   f.win.clearFocus();
+                                   return true;
+                               }});
+    hex->focus();
+    f.ctx.update(0);
+    hex->setSelection(1, 3);  // of "#FF0000FF": "#0000FF" stays
+    f.ctx.update(0);
+    const wb::Vec2 from{hex->bounds().x + 8 + 8.4f * 1.5f, hex->bounds().center().y};
+    const wb::Vec2 to = target.bounds().center();
+    f.ptr(PointerAction::Down, from);
+    f.ptr(PointerAction::Move, {from.x + 20, from.y + 20});
+    f.ptr(PointerAction::Move, to);
+    f.ptr(PointerAction::Up, to);
+    f.ctx.update(0);
+    CHECK(f.picker.color() == ColorF{0, 0, 1, 1});
+    CHECK(hex->text() == "#0000FFFF");
+    CHECK(f.rec.begun == 1);
+    CHECK(f.rec.ended == std::vector<bool>{true});
 }

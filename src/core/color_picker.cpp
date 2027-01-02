@@ -615,7 +615,8 @@ ColorPicker::ColorPicker() : ownTexts_(std::make_unique<detail::OwnTextList>()) 
     texts.name(*hex_, StringId::ColorHex);
     hex_->layout().preferred.w = 96;
     hex_->layout().stretch = 1;
-    hex_->onSubmit([this](const std::string&) { commitHex(); });
+    // Enter, and the edits that no blur follows: SetText, and text dragged out without the focus.
+    hex_->onCommit([this](const std::string&) { commitHex(); });
     hex_->blurred.connect([this] {
         if (hex_->text() == hexShown_) return;
         hexCommitOwed_ = true;  // a blur may come from a removal: the commit waits for afterLayout()

@@ -16,6 +16,7 @@
 #include "core/format.hpp"
 #include "core/scene_view.hpp"
 #include "core/skin_art.hpp"
+#include "recording_access_bridge.hpp"
 #include "widgetbox/context.hpp"
 #include "widgetbox/dialog.hpp"
 #include "widgetbox/dock.hpp"
@@ -701,6 +702,22 @@ TEST_CASE("a text typed in the inspector is one undo entry, and none when it end
     f.ui.key(Key::Enter);
     f.ui.key(Key::Tab);
     CHECK(f.doc().undo().count() == entries + 2);
+}
+
+TEST_CASE("a screen reader's text for the inspector's Text changes the node as one undo entry") {
+    Fixture f("inspector-reader");
+    const NodeId play = f.node("Play").id;
+    f.doc().select({play});
+    f.step();
+    const std::string before = f.doc().scene().find(play)->text;
+    const std::size_t entries = f.doc().undo().count();
+    REQUIRE(wb::test::readerSetsText(f.ctx, *f.editor->inspector().rowFor({"text"})->editor(), "Start"));
+    f.step();
+    f.step();
+    CHECK(f.doc().scene().find(play)->text == "Start");
+    CHECK(f.doc().undo().count() == entries + 1);
+    f.doc().undo().undo();
+    CHECK(f.doc().scene().find(play)->text == before);
 }
 
 TEST_CASE("cut, copy, paste, duplicate and select all edit the scene") {
