@@ -239,8 +239,8 @@ TEST_CASE("FontSystem breaks lines by Unicode's rules and the word breaker") {
     wb::Context ctx;
     wb::text::FontSystem fs(ctx);
     // The first cluster of each line, with no room at all: every piece stands alone.
-    const auto starts = [&](std::string_view text, bool rich) {
-        const wb::TextOptions o{.maxWidth = 0, .wrap = true};
+    const auto starts = [&](std::string_view text, bool rich, bool korean = false) {
+        const wb::TextOptions o{.maxWidth = 0, .wrap = true, .keepKoreanWords = korean};
         wb::TextRun run;
         run.utf8 = text;
         run.font = {"Inter"};
@@ -265,6 +265,8 @@ TEST_CASE("FontSystem breaks lines by Unicode's rules and the word breaker") {
         CHECK(starts("\u4E2D\u6587)\u5B57", rich) == V{0, 3, 7});
         // "->" is one glyph here, so no line starts between its characters.
         CHECK(starts("a->b", rich).size() == 1);
+        CHECK(starts("\uD55C\uAD6DAPI\uB97C \uAC00", rich) == V{0, 3, 6, 9, 13});
+        CHECK(starts("\uD55C\uAD6DAPI\uB97C \uAC00", rich, true) == V{0, 13});
         fs.setWordBreaker({});
         CHECK(starts(thai, rich) == V{0, 3, 6, 9});
         fs.setWordBreaker([](std::string_view, std::vector<std::uint32_t>& breaks) { breaks.push_back(6); });

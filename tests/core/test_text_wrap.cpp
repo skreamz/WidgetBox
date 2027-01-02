@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -21,10 +22,12 @@
 #include "widgetbox/detail/unicode_text.hpp"
 #include "widgetbox/font.hpp"
 #include "widgetbox/layout.hpp"
+#include "widgetbox/painter.hpp"
 #include "widgetbox/rich_text.hpp"
 #include "widgetbox/text_document.hpp"
 #include "widgetbox/text_edit.hpp"
 #include "widgetbox/theme.hpp"
+#include "widgetbox/toast.hpp"
 #include "widgetbox/widgets.hpp"
 
 // MonoTestFont at the theme's size 14: every code point advances 8.4 and a line is 16.8 high.
@@ -960,8 +963,10 @@ struct Reuse {
     wb::TextEdit& edited = col.add<wb::TextEdit>();
     wb::TextEdit& fresh = col.add<wb::TextEdit>();
 
-    explicit Reuse(std::string_view text, bool words) {
+    explicit Reuse(std::string_view text, bool words, bool korean = false, float width = 600) {
+        win.resize({width, 400});
         if (words) ctx.setWordBreaker(hashed);
+        ctx.setKeepKoreanWords(korean);
         for (wb::TextEdit* te : {&edited, &fresh}) {
             te->setWrapMode(wb::WrapMode::Viewport);
             te->layout().stretch = 1;
@@ -1267,4 +1272,281 @@ TEST_CASE("a provider that wraps another one passes the word breaker on") {
     f.setWordBreaker({});
     CHECK(lines(f.inner) == 4);
     CHECK(lines(f) == 3);
+}
+
+// ---- whole Korean words ------------------------------------------------------------------------------
+
+namespace {
+
+// Five cells wide: two lines with breaks between the letters ("x xxxx" and "x x"), three with whole words.
+constexpr std::string_view kKorean = "\uAC00 \uB098\uB2E4\uB77C\uB9C8 \uBC14";
+
+// Counts the calls that wrap, with TextOptions::keepKoreanWords and without.
+struct OptionsFont : wb::MonoTestFont {
+    int whole = 0, cut = 0;
+    wb::GlyphRun shape(std::string_view s, std::string_view family, float size, float scale,
+                       const wb::TextOptions& o) override {
+        if (o.wrap) ++(o.keepKoreanWords ? whole : cut);
+        return MonoTestFont::shape(s, family, size, scale, o);
+    }
+    wb::GlyphRun shapeRunsFor(std::span<const wb::TextRun> runs, float scale, const wb::TextOptions& o) override {
+        if (o.wrap) ++(o.keepKoreanWords ? whole : cut);
+        return MonoTestFont::shapeRunsFor(runs, scale, o);
+    }
+};
+
+// Draws wrapped text with the public calls.
+struct DrawnText : wb::Widget {
+    wb::TextSpec spec(float width) const {
+        wb::TextSpec s;
+        s.options.maxWidth = width;
+        s.options.wrap = true;
+        return s;
+    }
+    wb::Size measure(wb::Size available) override { return measureText(kKorean, spec(available.w)); }
+    void paint(wb::Painter& p) override {
+        drawText(p, kKorean, bounds(), spec(bounds().w));
+        drawTextAt(p, kKorean, {bounds().x, bounds().y}, spec(bounds().w));
+    }
+};
+
+}  // namespace
+
+TEST_CASE("a word longer than the line") {
+    // Eight letters in three cells are cut between two characters, never inside one.
+    const std::string word = "\uB300\uD55C\uBBFC\uAD6D\uC11C\uC6B8\uC2DC\uCCAD";
+    const std::string jamo = "\u1112\u1161\u11AB\u1100\u116E\u11A8\u1100\u1161\u11A8";
+    wb::MonoTestFont font;
+    const float width = 3 * kCell + 1;
+    const wb::TextOptions o{.maxWidth = width, .wrap = true, .keepKoreanWords = true};
+    CHECK(lineStarts(font.shapeFor(word, {}, 14, 1, o)) == std::vector<std::size_t>{0, 9, 18});
+    // A short word before it stays on its own line.
+    CHECK(lineStarts(font.shapeFor("\uAC00 " + word, {}, 14, 1, o)) == std::vector<std::size_t>{0, 4, 13, 22});
+    CHECK(lineStarts(font.shapeFor(jamo, {}, 14, 1, o)) == std::vector<std::size_t>{0, 9, 18});
+    for (const std::string& text : {word, "\uAC00 " + word, jamo}) {
+        CAPTURE(text);
+        const std::vector<std::size_t> starts = lineStarts(font.shapeFor(text, {}, 14, 1, o));
+        Fixture f("", width + 2 * kX);
+        f.ctx.setKeepKoreanWords(true);
+        f.te.setText(text);
+        f.ctx.update(0);
+        REQUIRE(f.rows() == static_cast<long>(starts.size()));
+        for (std::size_t r = 0; r < starts.size(); ++r) CHECK(f.rowStart(r).column == starts[r]);
+    }
+    // No room at all never cuts one: the min-content width is that of the widest word.
+    const auto cells = [&](bool on) {
+        return std::lround(font.measureFor("\uAC00 " + word, {}, 14, 1,
+                                           {.maxWidth = 0, .wrap = true, .keepKoreanWords = on}).w / kCell);
+    };
+    CHECK(cells(true) == 8);
+    CHECK(cells(false) == 1);
+}
+
+TEST_CASE("switching it lays labels, rich text, toggles and editors out again") {
+    Fixture f(kKorean, 5 * kCell + 1 + 2 * kX);
+    CHECK_FALSE(f.ctx.keepKoreanWords());
+    auto& plain = f.col.add<wb::Label>(std::string(kKorean));
+    auto& rich = f.col.add<wb::Label>("");
+    rich.setRichText({{wb::RichSpan{.text = std::string(kKorean.substr(0, 7))},
+                       wb::RichSpan{.text = std::string(kKorean.substr(7))}}});
+    auto& drawn = f.col.add<DrawnText>();
+    for (wb::Label* l : {&plain, &rich}) {
+        l->setWrap(true);
+        l->setStylePatch(wb::StylePatch{.padding = wb::Insets{kX, 0, kX, 0}});
+    }
+    drawn.layout().margin = {kX, 0, kX, 0};
+    auto& box = f.col.add<wb::Checkbox>(std::string(kKorean));
+    box.setWrap(true);
+    box.layout().crossAlign = wb::Align::Start;
+    f.ctx.update(0);
+    // Room for five cells beside the box, whose line is no taller than the text's.
+    box.layout().preferred.w = box.measure({HUGE_VALF, HUGE_VALF}).w - 3 * kCell + 1;
+    box.invalidateLayout();
+    f.win.resize({400, 400});
+    f.te.layout().preferred.w = plain.layout().preferred.w = rich.layout().preferred.w = 5 * kCell + 1 + 2 * kX;
+    drawn.layout().preferred.w = 5 * kCell + 1;
+    for (wb::Widget* w : {static_cast<wb::Widget*>(&f.te), static_cast<wb::Widget*>(&plain),
+                          static_cast<wb::Widget*>(&rich), static_cast<wb::Widget*>(&drawn)})
+        w->layout().crossAlign = wb::Align::Start;
+    f.ctx.update(0);
+    const float line = f.ctx.fonts().metricsFor({}, plain.style().fontSize, 1).lineHeight;
+    const auto check = [&](const char* when, long rows, std::size_t second) {
+        CAPTURE(when);
+        CHECK(f.rows() == rows);
+        CHECK(f.rowStart(1) == TextPosition{0, second});
+        for (const wb::Widget* w : std::initializer_list<const wb::Widget*>{&plain, &rich, &drawn, &box})
+            CHECK(std::lround((w->bounds().h - (w == &box ? box.style().padding.top + box.style().padding.bottom : 0.f)) /
+                              line) == rows);
+    };
+    const auto narrowest = [&](wb::Label& l) { return std::lround((l.measure({0, 0}).w - 2 * kX) / kCell); };
+    check("off", 2, 13);
+    CHECK(narrowest(plain) == 1);
+    CHECK(narrowest(rich) == 1);
+    f.ctx.paintWindow(f.win);
+    f.ctx.setKeepKoreanWords(true);
+    CHECK(f.ctx.keepKoreanWords());
+    CHECK(f.ctx.needsRedraw());
+    f.ctx.update(0);
+    check("on", 3, 4);
+    CHECK(narrowest(plain) == 4);
+    CHECK(narrowest(rich) == 4);
+    // The same value again does nothing.
+    f.ctx.paintWindow(f.win);
+    f.ctx.update(0);
+    const std::uint64_t epoch = f.win.layoutEpoch();
+    f.ctx.setKeepKoreanWords(true);
+    CHECK(f.win.layoutEpoch() == epoch);
+    // It stays with the Context when the fonts change.
+    f.ctx.setFontProvider(std::make_unique<wb::MonoTestFont>());
+    f.ctx.update(0);
+    check("new fonts", 3, 4);
+    f.ctx.setKeepKoreanWords(false);
+    CHECK(f.win.layoutEpoch() != epoch);
+    f.ctx.update(0);
+    check("off again", 2, 13);
+}
+
+TEST_CASE("every widget that wraps passes whole Korean words on") {
+    const std::string text(kKorean);
+    for (const bool on : {false, true}) {
+        CAPTURE(on);
+        // Each in a Context of its own, so that one that wraps nothing is seen.
+        const auto shows = [&](const char* what, auto&& make) {
+            CAPTURE(what);
+            wb::Context ctx;
+            auto owned = std::make_unique<OptionsFont>();
+            const OptionsFont& font = *owned;
+            ctx.setFontProvider(std::move(owned));
+            ctx.setKeepKoreanWords(on);
+            auto& win = ctx.createWindow({.size{400, 300}});
+            auto& col = win.root().add<wb::Column>();
+            ctx.update(0);
+            make(win, col);
+            ctx.update(0);
+            ctx.update(1);
+            ctx.paintWindow(win);
+            CHECK((on ? font.whole : font.cut) > 0);
+            CHECK((on ? font.cut : font.whole) == 0);
+        };
+        shows("label", [&](wb::Window&, wb::Column& c) { c.add<wb::Label>(text).setWrap(true); });
+        shows("rich label", [&](wb::Window&, wb::Column& c) {
+            c.add<wb::Label>("").setRichText({{wb::RichSpan{.text = text}}}).setWrap(true);
+        });
+        shows("reserved text", [&](wb::Window&, wb::Column& c) {
+            c.add<wb::Label>("").setReserveText(text).setWrap(true);
+        });
+        shows("checkbox", [&](wb::Window&, wb::Column& c) { c.add<wb::Checkbox>(text).setWrap(true); });
+        shows("drawn text", [&](wb::Window&, wb::Column& c) { c.add<DrawnText>(); });
+        shows("toast", [&](wb::Window& w, wb::Column&) { wb::notify(w, text); });
+        shows("tooltip", [&](wb::Window& w, wb::Column& c) { w.showTooltip(c.add<wb::Button>("a"), text); });
+    }
+}
+
+TEST_CASE("an edit inside a Korean word equals a fresh editor") {
+    std::mt19937 rng(0x14b0);
+    const std::vector<std::string> parts = {
+        "\uD55C", "\uAD6D\uC5B4", "\uAC00\uB098\uB2E4\uB77C", "\u1112\u1161\u11AB", "\u1100", "\u1161", "\u11A8",
+        "\u314B\u314B", "\uFFA1", " ", " ", " ", "a", "word", "3", "12", "%", ".", ",", "-", "/", "(", ")", "\u201C",
+        "\u201D", "\"", "\t", "\u302E", "\u0301", "\u4E2D", "\u3002", "\u3072", "\u05D0"};
+    const auto text = [&](std::size_t bytes) {
+        std::string s;
+        while (s.size() < bytes) {
+            const std::string& part = parts[rng() % parts.size()];
+            // Now and then a word longer than the line, than the rules look ahead or than a chunk.
+            const std::size_t times = rng() % 60 == 0 ? 1 + rng() % 900 : 1;
+            for (std::size_t k = 0; k < times && s.size() < bytes; ++k) s += part;
+        }
+        return s;
+    };
+    for (int round = 0; round < 24; ++round) {
+        CAPTURE(round);
+        const bool small = round % 3 == 0;
+        Reuse r(text(small ? 60 + rng() % 300 : 3000 + rng() % 5000), round % 2 == 0, round % 6 != 5,
+                small ? 100.f : 600.f);
+        bool on = round % 6 != 5;
+        for (int n = 0; n < 40; ++n) {
+            CAPTURE(n);
+            const std::string now = r.edited.text();
+            const auto& chunks = r.chunks(r.edited);
+            const auto place = [&](std::size_t i) {
+                i = std::min(i, now.size());
+                while (i < now.size() && (static_cast<unsigned char>(now[i]) & 0xC0) == 0x80) ++i;
+                return i;
+            };
+            // Anywhere, or around a cut between two chunks.
+            const std::size_t cut = chunks.empty() ? 0 : chunks[rng() % chunks.size()].end;
+            const std::size_t from =
+                place(rng() % 2 == 0 ? rng() % (now.size() + 1) : cut - std::min<std::size_t>(cut, rng() % 12) + rng() % 6);
+            const std::size_t to = rng() % 2 == 0 ? from : place(from + 1 + rng() % 12);
+            // Now and then the setting changes between two edits.
+            if (rng() % 12 == 0) r.ctx.setKeepKoreanWords(on = !on);
+            r.edit(from, to, rng() % 4 == 0 ? std::string() : parts[rng() % parts.size()]);
+            REQUIRE(r.difference() == "");
+            const auto& a = *wb::TestAccess::textEdit(r.edited).layouts[0];
+            const auto& b = *wb::TestAccess::textEdit(r.fresh).layouts[0];
+            REQUIRE(a.rows == b.rows);
+            REQUIRE(a.segments.size() == b.segments.size());
+            bool same = true;
+            for (std::size_t i = 0; i < a.segments.size(); ++i)
+                same = same && a.segments[i].begin == b.segments[i].begin && a.segments[i].end == b.segments[i].end &&
+                       a.segments[i].row == b.segments[i].row && std::fabs(a.segments[i].x - b.segments[i].x) < 0.05f;
+            REQUIRE(same);
+            // The breaks of the whole line in one call, by the setting as it is now.
+            const std::string line = r.edited.text();
+            std::vector<std::uint32_t> breaks;
+            wb::detail::LineBreakState state;
+            const wb::WordBreaker* words = wb::detail::wordBreakerOf(r.ctx.fonts());
+            wb::detail::lineBreaks(line, 0, line.size(), state, words, breaks, on);
+            for (const wb::detail::Chunk& c : a.chunks)
+                if (c.end < line.size())
+                    REQUIRE(c.breakAfter == std::ranges::binary_search(breaks, static_cast<std::uint32_t>(c.end)));
+        }
+    }
+}
+
+TEST_CASE("a provider that wraps another passes it on") {
+    // Options go through whole, so there is nothing to tell the inner one.
+    struct Wrapper : wb::FontProvider {
+        wb::MonoTestFont inner;
+        wb::FontMetrics metrics(std::string_view family, float size, float scale) override {
+            return inner.metrics(family, size, scale);
+        }
+        wb::Size measure(std::string_view s, std::string_view family, float size, float scale,
+                         const wb::TextOptions& o) override {
+            return inner.measure(s, family, size, scale, o);
+        }
+        wb::GlyphRun shape(std::string_view s, std::string_view family, float size, float scale,
+                           const wb::TextOptions& o) override {
+            return inner.shape(s, family, size, scale, o);
+        }
+        std::vector<wb::CaretStop> caretStops(std::string_view s, std::string_view family, float size,
+                                              float scale) override {
+            return inner.caretStops(s, family, size, scale);
+        }
+    };
+    wb::Context ctx;
+    ctx.setFontProvider(std::make_unique<Wrapper>());
+    wb::TextOptions o{.maxWidth = 5 * kCell + 1, .wrap = true};
+    wb::TextRun run;
+    run.utf8 = kKorean;
+    run.size = 14;
+    const auto lines = [&] {
+        const int n = ctx.fonts().shapeFor(kKorean, {}, 14, 1, o).lineCount;
+        CHECK(ctx.fonts().shapeRunsFor({&run, 1}, 1, o).lineCount == n);
+        CHECK(std::lround(ctx.fonts().measureFor(kKorean, {}, 14, 1, o).h / kLine) == n);
+        // The cache keeps the two apart.
+        CHECK(ctx.textCache().shape(ctx.fonts(), kKorean, "", 14, 1, o)->lineCount == n);
+        CHECK(ctx.textCache().shapeRuns(ctx.fonts(), {&run, 1}, 1, o)->lineCount == n);
+        CHECK(std::lround(ctx.textCache().measure(ctx.fonts(), kKorean, "", 14, 1, o).h / kLine) == n);
+        return n;
+    };
+    CHECK(lines() == 2);
+    o.keepKoreanWords = true;
+    CHECK(lines() == 3);
+    // With a line limit, which the default calls add on top.
+    o.maxLines = 2;
+    const wb::GlyphRun cut = ctx.fonts().shapeFor(kKorean, {}, 14, 1, o);
+    CHECK(cut.lineCount == 2);
+    CHECK(cut.elided);
+    CHECK(lineStarts(cut) == std::vector<std::size_t>{0, 4});
 }

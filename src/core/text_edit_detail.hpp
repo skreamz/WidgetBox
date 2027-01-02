@@ -606,6 +606,7 @@ struct TextEdit::Impl {
     const FontProvider* keyProvider = nullptr;
     std::uint64_t keyFonts = 0;
     std::uint64_t keyWords = 0;  // its wordBreakerGeneration()
+    bool keyKorean = false;      // Context::keepKoreanWords()
     std::string keyFamily;
     int keyWeight = 400;
     bool keyItalic = false;

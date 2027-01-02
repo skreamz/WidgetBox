@@ -27,6 +27,10 @@ FontKey fontKeyOf(const Widget& w);
 TextOptions styledOptions(const Style& font, TextOptions o);
 // `o` with the line height of `font`: for the widgets whose text can run to several lines.
 TextOptions multiLineOptions(const Style& font, TextOptions o);
+// `o` with the settings of `ctx` that say where text wraps (Context::keepKoreanWords), when it does wrap. The
+// calls below that take a widget do it themselves; one that shapes through the text cache passes its options
+// through here.
+TextOptions wrappingOptions(const Context& ctx, TextOptions o);
 
 // How a run was shaped (through the context's text cache, at the painter's scale), so that its
 // decorations can be shaped the same way. `opts` are the options as passed to the cache (after

@@ -351,7 +351,8 @@ std::optional<FontSystem::Impl::Laid> FontSystem::Impl::lay(std::string_view utf
     Laid out{px, prepare(font), {}};
     if (out.pick.chain.empty()) return std::nullopt;
     out.layout = detail::layoutText(out.pick.chain, utf8, px, o.maxWidth * scale, o.wrap, o.elide,
-                                    {spacingPx(o, scale), o.lineHeight, o.maxLines, {o.direction, o.singleRun}, words});
+                                    {spacingPx(o, scale), o.lineHeight, o.maxLines, {o.direction, o.singleRun}, words,
+                                     o.keepKoreanWords});
     return out;
 }
 

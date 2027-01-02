@@ -315,6 +315,14 @@ void Context::setWordBreaker(WordBreaker words) {
     requestRedraw();
 }
 
+void Context::setKeepKoreanWords(bool on) {
+    if (on == keepKoreanWords_) return;
+    keepKoreanWords_ = on;
+    discardPreparedFrame();
+    for (Window* w : windowPtrs_) w->bumpLayoutEpoch();
+    requestRedraw();
+}
+
 void Context::setFontProvider(std::unique_ptr<FontProvider> f) {
     if (std::exception_ptr e = fonts_->takeWordBreakerError()) deferError(std::move(e));
     discardPreparedFrame();  // its glyph atlases may die with the old provider

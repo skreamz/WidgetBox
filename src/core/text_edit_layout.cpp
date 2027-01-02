@@ -285,10 +285,10 @@ bool stopsFit(const std::vector<CaretStop>& stops, std::string_view bytes) {
 // Sets a chunk's flags (kBreak of stop 0 is the chunk before's to tell: breakAfter) and breaks, from the
 // whole line `s` and the state it is entered with. `breaks` is scratch.
 void classify(Chunk& c, std::string_view s, const detail::LineBreakState& entry, const WordBreaker* words,
-              std::vector<std::uint32_t>& breaks) {
+              bool keepKoreanWords, std::vector<std::uint32_t>& breaks) {
     c.entry = c.exit = entry;
     breaks.clear();
-    detail::lineBreaks(s, c.begin, c.end, c.exit, words, breaks);
+    detail::lineBreaks(s, c.begin, c.end, c.exit, words, breaks, keepKoreanWords);
     c.breakAfter = !breaks.empty() && breaks.back() == c.end;
     if (c.tab) return;
     const std::string_view bytes = s.substr(c.begin, c.end - c.begin);
@@ -583,6 +583,7 @@ bool TextEdit::Impl::syncKey() {
     const FontProvider* provider = ctx ? &ctx->fonts() : nullptr;
     const std::uint64_t fonts = provider ? provider->fontsGeneration() : 0;
     const std::uint64_t words = provider ? provider->wordBreakerGeneration() : 0;
+    const bool korean = ctx && ctx->keepKoreanWords();
     const FontKey font = detail::fontKeyOf(self);
     const std::string_view family = font.family;
     const float size = self.style().fontSize, sc = scale();
@@ -592,8 +593,8 @@ bool TextEdit::Impl::syncKey() {
     // A span class's family changed (the theme, an override or a layer's priority).
     const bool looksChanged = refreshLooks();
     const bool familiesChanged = std::exchange(familiesStale, false) || looksChanged;
-    if (provider == keyProvider && fonts == keyFonts && words == keyWords && family == keyFamily &&
-        font.weight == keyWeight &&
+    if (provider == keyProvider && fonts == keyFonts && words == keyWords && korean == keyKorean &&
+        family == keyFamily && font.weight == keyWeight &&
         font.italic == keyItalic && spacing == keySpacing && pitch == keyLineHeight && size == keySize &&
         sc == keyScale && tabWidth == keyTab && direction == keyDirection && marksShown == keyMarks &&
         !familiesChanged)
@@ -602,6 +603,7 @@ bool TextEdit::Impl::syncKey() {
     keyProvider = provider;
     keyFonts = fonts;
     keyWords = words;
+    keyKorean = korean;
     keyFamily.assign(family);
     keyWeight = font.weight;
     keyItalic = font.italic;
@@ -1012,7 +1014,7 @@ void TextEdit::Impl::fillLayout(LineLayout& L, std::string_view s, LineLayout* o
             c.exit = o.exit;
             c.breakAfter = o.breakAfter;
         } else {
-            classify(c, s, entry, words, breaks);
+            classify(c, s, entry, words, keyKorean, breaks);
         }
         unsigned f = c.flags[0] & Chunk::kBlank;
         if (c.midCharacter) f |= Chunk::kJoined;

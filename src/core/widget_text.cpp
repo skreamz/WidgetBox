@@ -43,6 +43,11 @@ TextOptions multiLineOptions(const Style& font, TextOptions o) {
     return o;
 }
 
+TextOptions wrappingOptions(const Context& ctx, TextOptions o) {
+    if (o.wrap && ctx.keepKoreanWords()) o.keepKoreanWords = true;
+    return o;
+}
+
 namespace {
 
 // Calls fn(i, line) for each quad of `run`, a plain text of `lines` lines (at least one). The run's own lines
@@ -279,7 +284,7 @@ void paintRun(Painter& p, const Widget& w, const Style& style, std::string_view 
               const TextOptions& o, Align h, Rect overflowClip) {
     Context* ctx = w.context();
     if (!ctx || text.empty() || !drawsText(style, c)) return;
-    paintShape(p, *ctx, style, {text, fontKeyOf(w, style), style.fontSize, styledOptions(style, o)}, c, box,
+    paintShape(p, *ctx, style, {text, fontKeyOf(w, style), style.fontSize, wrappingOptions(*ctx, styledOptions(style, o))}, c, box,
                acrossIn(w, h), 0.5f, &overflowClip);
 }
 
@@ -299,6 +304,7 @@ TextShape shapeOf(const Widget& w, std::string_view text, const TextSpec& spec, 
     if (std::isnan(s.opts.maxWidth) || s.opts.maxWidth == kUnbounded) s.opts.maxWidth = boxWidth;
     if (!s.opts.wrap && !s.opts.elide && s.opts.maxLines <= 0) s.opts.maxWidth = kUnbounded;
     if (s.opts.wrap) s.opts.elide = false;
+    if (const Context* ctx = w.context()) s.opts = wrappingOptions(*ctx, s.opts);
     return s;
 }
 
@@ -445,7 +451,7 @@ Size measureText(const Widget& w, const Style& font, std::string_view text, cons
     Context* ctx = w.context();
     if (!ctx) return {0, 0};
     return ctx->textCache().measure(ctx->fonts(), text, fontKeyOf(w, font), font.fontSize, textScaleOf(w, *ctx),
-                                    styledOptions(font, o));
+                                    wrappingOptions(*ctx, styledOptions(font, o)));
 }
 
 void paintText(Painter& p, const Widget& w, const Style& font, std::string_view text, Rect box, Color c,

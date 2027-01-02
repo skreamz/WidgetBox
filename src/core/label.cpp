@@ -214,7 +214,8 @@ Size Label::measure(Size available) {
         rich_->follow(*this);
         const float scale = ctx->userScale() * (window() ? window()->dpiScale() : 1.0f);
         rich_->build(*this, scale);
-        const TextOptions o = detail::multiLineOptions(s, detail::styledOptions(s, opts));
+        const TextOptions o =
+            detail::wrappingOptions(*ctx, detail::multiLineOptions(s, detail::styledOptions(s, opts)));
         t = ctx->textCache().shapeRuns(ctx->fonts(), rich_->runs, scale, o)->size;
     } else {
         t = detail::measureText(*this, text_, detail::multiLineOptions(s, opts));
@@ -235,7 +236,8 @@ void Label::paintContent(Painter& p) {
     Context* ctx = context();
     if (!ctx) return;
     const Style& s = style();
-    TextOptions o = detail::multiLineOptions(s, detail::styledOptions(s, textOptions(content.w, true)));
+    TextOptions o = detail::wrappingOptions(
+        *ctx, detail::multiLineOptions(s, detail::styledOptions(s, textOptions(content.w, true))));
     o.align = detail::sided(h, detail::rtl(*this));  // a provider takes the screen's sides
     Rich& r = *rich_;
     r.build(*this, p.scale());

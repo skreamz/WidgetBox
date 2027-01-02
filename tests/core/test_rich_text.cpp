@@ -264,6 +264,16 @@ TEST_CASE("the default shapeRunsFor wraps across runs at spaces, never inside a 
     CHECK(f.shapeRunsFor(none, 1, {}).size == wb::Size{});
 }
 
+TEST_CASE("the default shapeRunsFor keeps Korean words whole across runs when asked to") {
+    wb::MonoTestFont mono;
+    // A word, the Latin one in it and its particle in runs of their own, six cells wide.
+    const wb::TextRun runs[] = {textRun("\uAC00 \uB098\uB2E4"), textRun("API"), textRun("\uB97C \uBC14")};
+    wb::TextOptions o = wrapAt(36);
+    CHECK(linesOf(mono.shapeRunsFor(runs, 1, o)) == std::vector<int>{0, 0, 0, 1, 1, 1, 1, 1});
+    o.keepKoreanWords = true;
+    CHECK(linesOf(mono.shapeRunsFor(runs, 1, o)) == std::vector<int>{0, 1, 1, 1, 1, 1, 1, 2});
+}
+
 TEST_CASE("the default shapeRunsFor sizes lines by their tallest run and puts items on the baseline") {
     wb::MonoTestFont mono;
     wb::FontProvider& f = mono;

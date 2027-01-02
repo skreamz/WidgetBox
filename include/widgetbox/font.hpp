@@ -57,9 +57,9 @@ struct TextOptions {
     float maxWidth = std::numeric_limits<float>::infinity();
     /// Lines break by Unicode's rules (UAX #14): after spaces, hyphens, dashes and slashes, and between
     /// Chinese, Japanese and Korean characters, but never before a full stop or a closing bracket, nor
-    /// inside a number. Thai, Lao, Khmer and Burmese break where Context::setWordBreaker says, else
-    /// between any two characters. A piece longer than the line is cut between two characters. Spaces
-    /// at a line's end take no room.
+    /// inside a number. Korean words can be kept whole (keepKoreanWords). Thai, Lao, Khmer and Burmese
+    /// break where Context::setWordBreaker says, else between any two characters. A piece longer than
+    /// the line is cut between two characters. Spaces at a line's end take no room.
     bool wrap = false;
     bool elide = false;
     /// Layout units added after each cluster but the last on a line (negative tightens). A cluster
@@ -102,6 +102,13 @@ struct TextOptions {
     /// nothing. Its glyphs sit where caretStopsFor puts them, so blanks at the end of a
     /// right-to-left piece keep their room, at its left, and count in its width.
     bool singleRun = false;
+    /// With `wrap`, Korean words stay whole: a line no longer breaks between two Korean letters, nor
+    /// between one and a Latin letter or a digit, only where a space or a sign allows it. Chinese and
+    /// Japanese break as before, and a word longer than the line is still cut between two characters.
+    /// The library's widgets, and Widget::measureText and drawText, turn it on while
+    /// Context::setKeepKoreanWords is on. A provider that hands its work to another one passes it on with
+    /// the rest of the options; one that breaks lines itself and does not know it ignores it.
+    bool keepKoreanWords = false;
 };
 
 /// A font request: a family, and the weight and slant to pick within it. `weight` is 100 to 900

@@ -95,11 +95,12 @@ bool CharacterStarts::at(std::size_t byte) {
     return start_ == byte;
 }
 
-void markBreaks(std::span<Cluster> c, std::string_view paragraph, std::uint32_t begin, const WordBreaker* words) {
+void markBreaks(std::span<Cluster> c, std::string_view paragraph, std::uint32_t begin, const WordBreaker* words,
+                bool keepKoreanWords) {
     std::vector<std::uint32_t> breaks;
     breaks.reserve(paragraph.size() / 4 + 1);  // about one a word
     LineBreakState state;
-    lineBreaks(paragraph, 0, paragraph.size(), state, words, breaks);
+    lineBreaks(paragraph, 0, paragraph.size(), state, words, breaks, keepKoreanWords);
     CharacterStarts starts(paragraph);
     std::size_t b = 0;
     for (Cluster& cluster : c) {
@@ -182,7 +183,7 @@ std::vector<Line> breakLines(std::span<const Cluster> c, float maxWidth, bool wr
 }
 
 std::vector<Line> breakLines(std::span<Cluster> c, std::string_view paragraph, std::uint32_t begin,
-                             const WordBreaker* words, float maxWidth, bool wrap, float tabStep) {
+                             const WordBreaker* words, float maxWidth, bool wrap, float tabStep, bool keepKoreanWords) {
     if (wrap && !std::isnan(maxWidth) && maxWidth != HUGE_VALF) {
         const float limit = widthLimit(maxWidth);
         bool fits = maxWidth > 0;
@@ -191,7 +192,7 @@ std::vector<Line> breakLines(std::span<Cluster> c, std::string_view paragraph, s
             w += advanceAt(c[i], w, tabStep);
             fits = c[i].space || w <= limit;
         }
-        if (!fits) markBreaks(c, paragraph, begin, words);
+        if (!fits) markBreaks(c, paragraph, begin, words, keepKoreanWords);
     }
     return breakLines(std::span<const Cluster>(c), maxWidth, wrap, tabStep);
 }
