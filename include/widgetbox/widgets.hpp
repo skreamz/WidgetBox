@@ -26,6 +26,7 @@ class Popup;
 struct RichText;
 enum class TimerId : std::uint64_t;
 namespace detail {
+struct TextFit;
 class DropdownItem;
 }
 
@@ -121,6 +122,17 @@ public:
     Label& setTextDirection(TextDirection d);
     /// The direction set by setTextDirection.
     TextDirection textDirection() const { return direction_; }
+    /// Draws the text smaller when its content box is too small for it, down to a font size of `leastSize`
+    /// (layout units, multiplied by Widget::fontFactor as the style's size is). 0, the default, a negative
+    /// value or NaN turns it off, and a size that is not below the style's does nothing. measure() still asks
+    /// for the full size, so only a label that gets less room shrinks; it has the full size again when there is
+    /// room. The size goes down in steps of 0.5 to the largest one that fits: without wrap, every line within
+    /// the width; with wrap, all lines within the height and maxLines(), and no word cut in two. What doesn't
+    /// fit at the least size is cut, elided or wrapped as set. Rich text shrinks as a whole: every span, prompt
+    /// and image by the same factor. Letter spacing and the text's outline and shadow keep their sizes.
+    Label& setShrinkToFit(float leastSize);
+    /// The least size set by setShrinkToFit (0: off).
+    float shrinkToFit() const;
     /// Reserves width for a sample text (gap 41), as Counter::setReserveDigits does for digits:
     /// measure() is as wide as the wider of the text and `sample`, measured with the same style,
     /// font and options; the height stays the text's. A changing value ("1:05" then "12:40")
@@ -165,6 +177,7 @@ private:
     TextDirection direction_ = TextDirection::Auto;
     std::unique_ptr<Rich> rich_;  ///< null while the label shows plain text
     std::string reserve_;         ///< setReserveText
+    std::unique_ptr<detail::TextFit> fit_;  ///< setShrinkToFit; null while off
 };
 
 class ButtonGroup;
@@ -182,7 +195,7 @@ class ButtonGroup;
 /// checked and emits only clicked.
 class Button : public Widget {
 public:
-    explicit Button(std::string text) : text_(std::move(text)) {}
+    explicit Button(std::string text);
     /// Leaves its ButtonGroup, if any (the group forgets it; no signal).
     ~Button() override;
     /// Connects fn to clicked.
@@ -197,8 +210,8 @@ public:
     Size measure(Size available) override;
     /// Lays the children out in child order (trailing() last, after the text), 6 apart and
     /// centred vertically, as one group placed in the content box by contentAlign(). A group
-    /// wider than the content box starts at its starting edge and the text elides. In a right-to-left
-    /// layout all of it is reflected.
+    /// wider than the content box starts at its starting edge and the text elides, or shrinks first
+    /// (setShrinkToFit). In a right-to-left layout all of it is reflected.
     void arrange(Rect r) override;
     /// Where the icon-and-text group sits in the content box: Start (the default, flush with
     /// the side where the layout starts), Center or End; Fill counts as Start. A shifted group starts on
@@ -207,6 +220,15 @@ public:
     Button& setContentAlign(Align a);
     /// The alignment set by setContentAlign; Align::Start by default.
     Align contentAlign() const { return contentAlign_; }
+    /// Draws the text smaller when the room that the children leave is too narrow for it, down to a font size
+    /// of `leastSize` (layout units, multiplied by Widget::fontFactor as the style's size is). 0, the default,
+    /// a negative value or NaN turns it off, and a size that is not below the style's does nothing. measure()
+    /// still asks for the full size. The size goes down in steps of 0.5 to the largest one that fits the width;
+    /// at the least size the text elides. The children keep their sizes, and the group of them and the smaller
+    /// text is placed by contentAlign(). Relayouts when it changes.
+    Button& setShrinkToFit(float leastSize);
+    /// The least size set by setShrinkToFit (0: off).
+    float shrinkToFit() const;
     /// Marks one child to be laid out after the text (a chevron, a shortcut badge); the other
     /// children stay before it. Null clears the mark; a widget that is not a child of this
     /// button is ignored. The mark clears itself when the child leaves the button (removed or
@@ -266,6 +288,7 @@ private:
     ButtonGroup* group_ = nullptr;  ///< set and cleared by ButtonGroup
     Align contentAlign_ = Align::Start;
     bool checkable_ = false;
+    std::unique_ptr<detail::TextFit> fit_;  ///< setShrinkToFit; null while off
 };
 
 namespace detail {

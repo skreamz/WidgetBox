@@ -1,5 +1,7 @@
 #pragma once
 // Internal text helpers shared by the text-drawing widgets (not installed).
+#include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -116,6 +118,40 @@ void paintText(Painter& p, const Widget& w, std::string_view text, Rect box, Col
                Align h, Rect overflowClip);
 void paintText(Painter& p, const Widget& w, const Style& font, std::string_view text, Rect box, Color c,
                const TextOptions& o, Align h, Rect overflowClip);
+
+// As the last paintText, but the text at font size `size` (layout units) instead of the style's.
+void paintTextAt(Painter& p, const Widget& w, float size, std::string_view text, Rect box, Color c,
+                 const TextOptions& o, Align h, Rect overflowClip);
+// measureText at font size `size` instead of the style's.
+Size measureTextAt(const Widget& w, float size, std::string_view text, const TextOptions& o);
+
+// The scale a widget's text is measured at: its window's, with no transform.
+float textScaleOf(const Widget& w, const Context& ctx);
+
+// The state of a widget whose text shrinks to fit (Label and Button, setShrinkToFit): the least size, and
+// the size found last with all that it was found from.
+struct TextFit {
+    float least = 0;            // as set, before the font factor
+    std::optional<Size> room;   // Button: what arrange() left for the text
+    float size = 0;             // the size found for `key`
+    std::string key, next;      // `next` is scratch
+    std::vector<TextRun> runs;  // scratch
+};
+// Sets the least size (0, a negative value or NaN: none, and `fit` is null). False when it was so already.
+bool setLeastSize(std::unique_ptr<TextFit>& fit, float least);
+
+// The font size to draw `text` at in `room`: the style's when it fits, else the largest one that does, in
+// steps of 0.5 down to the least size, which is the answer too when nothing fits. `o` are the options that
+// paintText gets. Without wrap a text fits when its lines are within the width; with it, when they are
+// within the height and o.maxLines and no unbreakable piece is wider than the room.
+//
+// It depends on nothing but what it is given, the widget's style and the Context's fonts and settings: never
+// on the size found before. `fit` only saves finding it again. Finding asks the FontProvider for at most 8
+// layouts, at the scale that measureText uses, so that a text in a box of its measured size always fits.
+float fittedSize(TextFit& fit, const Widget& w, std::string_view text, const TextOptions& o, Size room);
+// The same for rich text at its full size, built at textScaleOf: what to multiply every size of `runs` by,
+// 1 or less.
+float fittedFactor(TextFit& fit, const Widget& w, std::span<const TextRun> runs, const TextOptions& o, Size room);
 
 // Draws the line under a mnemonic: the character at byte `at` of `text`, one line that paintText drew
 // in `box` with no options. It is as wide as the character without its letter spacing, wherever the

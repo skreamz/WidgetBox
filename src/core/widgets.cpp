@@ -69,11 +69,20 @@ Label& Label::setTextAlign(Align a) {
     return *this;
 }
 
+Label& Label::setShrinkToFit(float leastSize) {
+    if (detail::setLeastSize(fit_, leastSize)) invalidatePaint();  // the measured size does not depend on it
+    return *this;
+}
+
+float Label::shrinkToFit() const { return fit_ ? fit_->least : 0.0f; }
+
 Color Label::textColor() const { return style().foreground; }
 
 namespace {
 constexpr float kButtonGap = 6;  // between a Button's icons and its text
 }  // namespace
+
+Button::Button(std::string text) : text_(std::move(text)) {}
 
 Button::~Button() {
     if (group_) group_->forget(*this);
@@ -100,6 +109,15 @@ Button& Button::setContentAlign(Align a) {
     invalidatePaint();
     return *this;
 }
+
+Button& Button::setShrinkToFit(float leastSize) {
+    if (!detail::setLeastSize(fit_, leastSize)) return *this;
+    invalidateLayout();
+    invalidatePaint();
+    return *this;
+}
+
+float Button::shrinkToFit() const { return fit_ ? fit_->least : 0.0f; }
 
 Button& Button::setTrailing(Widget* child) {
     if (child && child->parent() != this) return *this;
@@ -212,10 +230,15 @@ void Button::arrange(Rect r) {
         fixed += detail::preferredSize(*c, avail).w;
         ++items;
     }
-    const float textW = !text_.empty() && context() ? detail::measureText(*this, text_, {}).w : 0.f;
+    float textW = !text_.empty() && context() ? detail::measureText(*this, text_, {}).w : 0.f;
     if (!text_.empty()) ++items;
     fixed += kButtonGap * static_cast<float>(std::max(0, items - 1));
     const float textSpace = std::max(0.f, content.w - fixed);
+    if (fit_) {
+        fit_->room = Size{textSpace, content.h};
+        const float size = detail::fittedSize(*fit_, *this, text_, {}, *fit_->room);
+        if (size < style().fontSize) textW = detail::measureTextAt(*this, size, text_, {}).w;
+    }
     const float shown = std::min(textW, textSpace);
     const float spare = std::max(0.f, content.w - fixed - shown);
     const float shift = contentAlign_ == Align::Center ? spare * 0.5f : contentAlign_ == Align::End ? spare : 0.f;
@@ -251,8 +274,11 @@ void Button::paintContent(Painter& p) {
     TextOptions opts;
     opts.maxWidth = textBox_.w;
     opts.elide = true;
-    detail::paintText(p, *this, text_, {b.x + textBox_.x, b.y + textBox_.y, textBox_.w, textBox_.h},
-                      style().foreground, opts);
+    const Rect box{b.x + textBox_.x, b.y + textBox_.y, textBox_.w, textBox_.h};
+    // The room, not the box: the box is as wide as the text that arrange() found the size of.
+    const float size =
+        fit_ && fit_->room ? detail::fittedSize(*fit_, *this, text_, {}, *fit_->room) : style().fontSize;
+    detail::paintTextAt(p, *this, size, text_, box, style().foreground, opts, Align::Start, box);
 }
 
 Spacer::Spacer(float size) : size_(std::isfinite(size) && size > 0 ? size : 0.f) {

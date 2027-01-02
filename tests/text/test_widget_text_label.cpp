@@ -5,16 +5,21 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "text_support.hpp"
 #include "widgetbox/context.hpp"
+#include "widgetbox/layout.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/scale_preset.hpp"
+#include "widgetbox/text_cache.hpp"
 #include "widgetbox/widgets.hpp"
 
 namespace {
@@ -317,4 +322,167 @@ TEST_CASE("the dots of wrapped Arabic stay with their letters") {
                     CHECK(i == run.dst.size());
                     if (lineHeight < 1.1f) CHECK(strays > 0);  // or this tests nothing
                 }
+}
+
+// ---- Shrink to fit ----
+
+// Never inlined, so gcc -O3 does not devirtualize speculatively (see tests/core/test_hud.cpp).
+#if defined(__GNUC__)
+#define WB_TEST_NOINLINE __attribute__((noinline))
+#else
+#define WB_TEST_NOINLINE
+#endif
+
+namespace {
+// A FontSystem, telling which size the last text was drawn at and whether it was cut, and counting the measures.
+struct SizeTeller : wb::FontProvider {
+    wb::text::FontSystem inner;
+    float size = 0;
+    bool elided = false;
+    int layouts = 0;
+    explicit SizeTeller(wb::Context& ctx) : inner(ctx) {}
+    wb::FontMetrics metrics(std::string_view f, float s, float scale) override { return inner.metrics(f, s, scale); }
+    wb::Size measure(std::string_view t, std::string_view f, float s, float scale, const wb::TextOptions& o) override {
+        return measureFor(t, wb::FontKey{f}, s, scale, o);
+    }
+    wb::GlyphRun shape(std::string_view t, std::string_view f, float s, float scale, const wb::TextOptions& o) override {
+        return shapeFor(t, wb::FontKey{f}, s, scale, o);
+    }
+    std::vector<wb::CaretStop> caretStops(std::string_view t, std::string_view f, float s, float scale) override {
+        return inner.caretStops(t, f, s, scale);
+    }
+    wb::FontMetrics metricsFor(const wb::FontKey& f, float s, float scale) override { return inner.metricsFor(f, s, scale); }
+    WB_TEST_NOINLINE wb::Size measureFor(std::string_view t, const wb::FontKey& f, float s, float scale,
+                                         const wb::TextOptions& o) override {
+        ++layouts;
+        return inner.measureFor(t, f, s, scale, o);
+    }
+    WB_TEST_NOINLINE wb::GlyphRun shapeFor(std::string_view t, const wb::FontKey& f, float s, float scale,
+                                           const wb::TextOptions& o) override {
+        wb::GlyphRun run = inner.shapeFor(t, f, s, scale, o);
+        size = s;
+        elided = run.elided;
+        return run;
+    }
+    std::uint64_t atlasGeneration() const override { return inner.atlasGeneration(); }
+    std::uint64_t fontsGeneration() const override { return inner.fontsGeneration(); }
+    void beginFrame() override { inner.beginFrame(); }
+};
+
+struct InterFit {
+    wb::Context ctx;
+    SizeTeller* fonts = nullptr;
+    wb::Window* win = nullptr;
+    explicit InterFit(float fontScale = 1, float userScale = 1) {
+        auto f = std::make_unique<SizeTeller>(ctx);
+        fonts = f.get();
+        ctx.setFontProvider(std::move(f));
+        wb::ScalePreset p = wb::presets::desktop();
+        p.fontScale = fontScale;
+        ctx.setScalePreset(p);
+        ctx.setUserScale(userScale);
+        win = &ctx.createWindow({.size{900, 600}});
+    }
+    // Lays out and paints with an empty cache; the size the text is drawn at.
+    float draw() {
+        ctx.update(0);
+        ctx.textCache().clear();
+        fonts->layouts = 0;
+        ctx.paintWindow(*win);
+        return fonts->size;
+    }
+};
+}  // namespace
+
+TEST_CASE("Inter: text in a box of its own measured size is drawn at its full size, at every scale") {
+    for (const float fontScale : {1.f, 1.15f, 1.3f, 2.f})
+        for (const float userScale : {1.f, 1.1f, 1.25f, 1.5f, 1.7f, 2.f, 3.f}) {
+            CAPTURE(fontScale);
+            CAPTURE(userScale);
+            InterFit s(fontScale, userScale);
+            auto& col = s.win->root().add<wb::Column>();
+            auto& label = col.add<wb::Label>("");
+            auto& button = col.add<wb::Button>("");
+            label.setElide(true).setShrinkToFit(4);
+            button.setShrinkToFit(4);
+            for (wb::Widget* w : {static_cast<wb::Widget*>(&label), static_cast<wb::Widget*>(&button)}) {
+                w->layout().crossAlign = wb::Align::Start;
+                w->layout().margin = {13.3f, 7.7f, 0, 0};
+            }
+            for (const std::string& text : {std::string("Start"), std::string("Graphics options"), std::string("WAV. fi 1/7")}) {
+                CAPTURE(text);
+                label.setText(text);
+                button.setText("");
+                CHECK(s.draw() == label.style().fontSize);
+                CHECK_FALSE(s.fonts->elided);
+                label.setText("");
+                button.setText(text);
+                CHECK(s.draw() == button.style().fontSize);
+                CHECK_FALSE(s.fonts->elided);
+            }
+            button.setVisible(false);
+            label.setText(kLong).setElide(false).setWrap(true);
+            label.layout().maxSize.w = 150;
+            CHECK(s.draw() == label.style().fontSize);
+        }
+}
+
+TEST_CASE("Inter: a shrunk text is the largest that fits, never cut, within 8 layouts") {
+    for (const float userScale : {1.f, 1.25f, 2.f})
+        for (const bool wrap : {false, true})
+            for (const float spacing : {0.f, 1.5f})
+                for (const int maxLines : {0, 2})
+                    for (const float lineHeight : {0.f, 1.4f}) {
+                        InterFit s(1, userScale);
+                        auto& l = s.win->root().add<wb::Canvas>().add<wb::Label>(kLong);
+                        l.setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = 24, .lineHeight = lineHeight,
+                                                       .letterSpacing = spacing});
+                        l.setWrap(wrap).setElide(!wrap).setMaxLines(maxLines).setShrinkToFit(9);
+                        for (const float w : {70.f, 133.3f, 210.f, 420.5f}) {
+                            const float h = 61;
+                            CAPTURE(userScale);
+                            CAPTURE(wrap);
+                            CAPTURE(spacing);
+                            CAPTURE(maxLines);
+                            CAPTURE(lineHeight);
+                            CAPTURE(w);
+                            l.layout().offsets = wb::Insets{3, 3, 3 + w, 3 + h};
+                            const float got = s.draw();
+                            CHECK(s.fonts->layouts <= 8);
+                            const bool cut = s.fonts->elided;
+                            wb::text::FontSystem& f = s.fonts->inner;
+                            const wb::FontKey font{l.theme().tokens().fontFamily};
+                            float want = 9;
+                            const wb::Rect box = l.bounds();
+                            for (float size = 24; size > 9 && want == 9; size -= 0.5f) {
+                                const wb::TextOptions o{.maxWidth = wrap ? 0 : HUGE_VALF, .wrap = wrap, .letterSpacing = spacing};
+                                if (f.measureFor(kLong, font, size, userScale, o).w > box.w + 1e-3f) continue;
+                                const wb::GlyphRun run =
+                                    f.shapeFor(kLong, font, size, userScale,
+                                                           {.maxWidth = box.w, .wrap = wrap, .letterSpacing = spacing,
+                                                            .lineHeight = lineHeight});
+                                if (wrap && (run.size.h > box.h + 1e-3f || (maxLines > 0 && run.lineCount > maxLines))) continue;
+                                want = size;
+                            }
+                            CHECK(got == want);
+                            if (got > 9) CHECK_FALSE(cut);
+                        }
+                    }
+}
+
+TEST_CASE("Inter: at the least size a label elides, and more room brings the full size back") {
+    InterFit s;
+    auto& l = s.win->root().add<wb::Canvas>().add<wb::Label>(kLong);
+    l.setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = 24});
+    l.setElide(true).setShrinkToFit(12);
+    l.layout().offsets = wb::Insets{0, 0, 100, 40};
+    CHECK(s.draw() == 12);
+    CHECK(s.fonts->elided);
+    l.layout().offsets = wb::Insets{0, 0, 450, 40};
+    const float middle = s.draw();
+    CHECK(middle > 12);
+    CHECK(middle < 24);
+    CHECK_FALSE(s.fonts->elided);
+    l.layout().offsets = wb::Insets{0, 0, 800, 40};
+    CHECK(s.draw() == 24);
 }

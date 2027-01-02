@@ -945,3 +945,129 @@ TEST_CASE("RichText::parse is linear on hostile markup") {
     // A font name over 256 bytes is not a font: the tag is text.
     CHECK(RichText::parse(longFont + "a[/font]").plainText() == longFont + "a[/font]");
 }
+
+// ---- Shrink to fit ----
+
+namespace {
+struct Extent {
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    wb::Size size() const { return {x1 - x0, y1 - y0}; }
+};
+// The quads of `dl` on `texture`, in order.
+std::vector<Extent> quadsOn(const wb::DrawList& dl, wb::TextureId texture) {
+    std::vector<Extent> out;
+    for (const auto& c : dl.commands) {
+        if (c.texture != texture) continue;
+        for (unsigned q = 0; q + 6 <= c.indexCount; q += 6) {
+            Extent e;
+            for (unsigned i = 0; i < 6; ++i) {
+                const wb::Vec2 v = dl.vertices[dl.indices[c.indexOffset + q + i]].pos;
+                e.x0 = std::min(e.x0, v.x);
+                e.y0 = std::min(e.y0, v.y);
+                e.x1 = std::max(e.x1, v.x);
+                e.y1 = std::max(e.y1, v.y);
+            }
+            out.push_back(e);
+        }
+    }
+    return out;
+}
+
+// A rich Label of font size 20 without padding, 300 high and as wide as `width` says.
+struct ShrinkingRich {
+    wb::Context ctx;
+    wb::Window& win = ctx.createWindow({.size{800, 400}});
+    wb::Label& l = win.root().add<wb::Canvas>().add<wb::Label>("");
+    explicit ShrinkingRich(RichText t) {
+        l.setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = 20});
+        l.setRichText(std::move(t)).setShrinkToFit(5);
+    }
+    const wb::DrawList& draw(float width, float height = 300) {
+        l.layout().offsets = wb::Insets{0, 0, width, height};
+        ctx.update(0);
+        return ctx.paintWindow(win);
+    }
+};
+}  // namespace
+
+TEST_CASE("rich text shrinks as a whole, images included") {
+    constexpr wb::TextureId coin{55};
+    RichText t;
+    t.items.push_back(plain("abcd"));
+    RichSpan big = plain("ef");
+    big.size = 40;
+    big.underline = true;
+    t.items.push_back(big);
+    t.items.push_back(wb::InlineImage{"coin", {24, 12}});
+    ShrinkingRich s(t);
+    s.ctx.setTextureResolver([&](std::string_view) { return std::optional(wb::TextureRef{coin, {24, 12}, {}}); });
+    // 48 + 48 + 24 wide.
+    CHECK(s.l.measure({800, 400}).w == doctest::Approx(120));
+    for (const auto& [width, factor] : {std::pair{200.f, 1.f}, std::pair{120.f, 1.f}, std::pair{61.f, 0.5f},
+                                        std::pair{60.f, 0.5f}, std::pair{90.f, 0.75f}, std::pair{10.f, 0.25f}}) {
+        CAPTURE(width);
+        s.draw(width);
+        const wb::DrawList& dl = s.draw(width);  // the image's texture is known now
+        const auto glyphs = quadsOn(dl, wb::TextureId{1});
+        REQUIRE(glyphs.size() == 6);
+        CHECK(glyphs[0].size().h == doctest::Approx(24 * factor).epsilon(0.05));
+        CHECK(glyphs[4].size().h == doctest::Approx(48 * factor).epsilon(0.05));
+        const auto images = quadsOn(dl, coin);
+        REQUIRE(images.size() == 1);
+        CHECK(images[0].size().w == doctest::Approx(24 * factor));
+        CHECK(images[0].size().h == doctest::Approx(12 * factor));
+        CHECK(images[0].x0 == doctest::Approx(96 * factor));
+        CHECK(s.l.measure({800, 400}).w == doctest::Approx(120));
+    }
+}
+
+TEST_CASE("a shrunk rich label's underline is as long as its words") {
+    RichText t;
+    RichSpan u = plain("abcdefghij");
+    u.underline = true;
+    t.items.push_back(u);
+    ShrinkingRich s(t);
+    s.draw(60);
+    const wb::DrawList& dl = s.draw(60);
+    float right = 0;
+    for (const auto& v : dl.vertices) right = std::max(right, v.pos.x);
+    CHECK(right == doctest::Approx(60).epsilon(0.02));
+    CHECK(quadsOn(dl, wb::TextureId{1}).front().size().h == doctest::Approx(12).epsilon(0.05));
+}
+
+TEST_CASE("a prompt shrinks with the rich text around it") {
+    RichText t;
+    t.items.push_back(plain("press "));
+    t.items.push_back(wb::InlinePrompt{*wb::Shortcut::parse("Ctrl+S")});
+    t.items.push_back(plain(" now"));
+    ShrinkingRich s(t);
+    const float full = s.l.measure({800, 400}).w;
+    REQUIRE(full > 120);
+    const auto right = [&](const wb::DrawList& dl) {
+        float x = 0;
+        for (const auto& v : dl.vertices) x = std::max(x, v.pos.x);
+        return x;
+    };
+    CHECK(right(s.draw(full)) == doctest::Approx(full).epsilon(0.01));
+    const std::size_t quads = quadsOn(s.draw(full), wb::TextureId{1}).size();
+    const wb::DrawList half = s.draw(full / 2);
+    CHECK(right(half) == doctest::Approx(full / 2).epsilon(0.02));
+    CHECK(quadsOn(half, wb::TextureId{1}).size() == quads);
+    CHECK(s.l.text().starts_with("press "));
+}
+
+TEST_CASE("wrapped rich text shrinks to its height, its line limit and its widest piece") {
+    RichText t;
+    t.items.push_back(plain("aaaa aa"));
+    t.items.push_back(plain("aa aaaa aaaa"));
+    ShrinkingRich s(t);
+    s.l.setWrap(true);
+    const auto size = [&](float w, float h) { return quadsOn(s.draw(w, h), wb::TextureId{1}).front().size().h / 1.2f; };
+    CHECK(size(110, 48) == doctest::Approx(20).epsilon(0.03));
+    CHECK(size(110, 23) == doctest::Approx(9.5f).epsilon(0.03));
+    CHECK(size(36, 300) == doctest::Approx(15).epsilon(0.03));  // a word over two spans
+    s.l.setMaxLines(1);
+    CHECK(size(110, 300) == doctest::Approx(9.5f).epsilon(0.03));
+    s.l.setMaxLines(0);
+    CHECK(size(110, 300) == doctest::Approx(20).epsilon(0.03));
+}

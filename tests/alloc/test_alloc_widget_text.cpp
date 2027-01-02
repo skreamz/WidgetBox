@@ -9,6 +9,7 @@
 #include "widgetbox/layout.hpp"
 #include "widgetbox/painter.hpp"
 #include "widgetbox/rich_text.hpp"
+#include "widgetbox/shortcut.hpp"
 #include "widgetbox/text_cache.hpp"
 #include "widgetbox/widget.hpp"
 #include "widgetbox/widgets.hpp"
@@ -100,4 +101,32 @@ TEST_CASE("a text found in the cache allocates nothing, also right after one tha
     CHECK(after - before == 0);
     CHECK(cache.hits() == 2);
     CHECK(measured == 2 * run->size.w);
+}
+
+TEST_CASE("text that shrinks to fit allocates nothing in a steady frame") {
+    wb::Context ctx;
+    auto& win = ctx.createWindow({.size{400, 300}});
+    auto& canvas = win.root().add<wb::Canvas>();
+    const auto place = [](wb::Widget& w, float y, float width) { w.layout().offsets = wb::Insets{0, y, width, y + 40}; };
+    place(canvas.add<wb::Label>("a line of text that is too long").setShrinkToFit(5), 0, 120);
+    place(canvas.add<wb::Label>("a wrapped text that is too long for its box, which is small")
+              .setWrap(true).setMaxLines(2).setShrinkToFit(5), 50, 120);
+    wb::RichText rich = wb::RichText::parse("rich <b>text</b> that is too long as well");
+    rich.items.push_back(wb::InlinePrompt{*wb::Shortcut::parse("Ctrl+S")});
+    place(canvas.add<wb::Label>("").setRichText(rich).setShrinkToFit(5), 100, 120);
+    auto& button = canvas.add<wb::Button>("a button whose text is too long").setShrinkToFit(5);
+    place(button, 150, 120);
+    const auto frame = [&] {
+        ctx.update(1.0 / 60);
+        ctx.paintWindow(win);
+    };
+    for (int i = 0; i < 4; ++i) frame();
+    const std::size_t before = wb::test::allocations();
+    for (int i = 0; i < 50; ++i) {
+        // Painting again is enough to ask for the sizes.
+        button.invalidatePaint();
+        frame();
+    }
+    const std::size_t after = wb::test::allocations();
+    CHECK(after - before == 0);
 }
