@@ -134,7 +134,8 @@ public:
     /// Whether the popup is open.
     bool isOpen() const;
 
-    /// The text field (for a placeholder, a tooltip or a narrower filter).
+    /// The text field (for a placeholder, a tooltip or a narrower filter). Its `committed` has the raw
+    /// text, which may be no date: use dateChanged for the date.
     TextField& textField() const;
     /// The button that opens the popup.
     Button& button() const { return *button_; }

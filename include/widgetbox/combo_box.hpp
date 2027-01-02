@@ -72,7 +72,8 @@ enum class ComboFilter { ShowAll, Prefix, Contains };
 /// no user code). A focused ComboBox removed from its window (not destroyed) does not commit:
 /// there is no window, and so no afterLayout(), to commit from; the typed text stays in the
 /// field. Text set from code (setText, setCurrentIndex) emits nothing and is the new
-/// baseline, except inside the field's own `changed`, where it is part of the edit.
+/// baseline, except as part of the user's edit, in a handler of the field's own `changed` or
+/// `rejected` (see "Committing" at TextField).
 /// With setCustomTextAllowed(false), committing text that is not an item (exact,
 /// case-sensitive) reverts the text to the last commit and emits nothing.
 ///
@@ -118,8 +119,8 @@ public:
     std::optional<std::size_t> highlighted() const;
 
     /// TextField::setText, returning this type: emits nothing, and the text is the new commit
-    /// baseline, unless the field's own `changed` is being emitted (it is then part of the edit, and
-    /// commits with it). An open list showing typed matches is filtered again. It hides TextField::setText,
+    /// baseline, unless a handler of the field's own `changed` or `rejected` sets it as part of the
+    /// user's edit (it then commits with it). An open list showing typed matches is filtered again. It hides TextField::setText,
     /// which is not virtual: call it through a ComboBox (a call through a TextField& does not
     /// filter the list again).
     ComboBox& setText(std::string text);

@@ -81,11 +81,13 @@ enum class ReturnAction : std::uint8_t {
 ///
 /// Committing: `committed` reports a finished edit, once. Enter emits it, before `submitted`, and so does a
 /// lost focus (from afterLayout() in the same update: focus changes run no user code), when the text
-/// differs from what it was at the last `committed` or setText. A setText while the field's own `changed` is
-/// emitted is part of the user's edit, though: text that a handler tidies commits, as tidied, unless that
-/// is the last commit's. So an edit taken back commits nothing, nor
-/// does a read-only field, nor a focused field that is removed. An edit made without the focus (the edit
-/// commands, a selection dragged out) commits as a lost focus does, and the accessibility SetText at once.
+/// differs from what it was at the last `committed` or setText. So an edit taken back commits nothing, nor
+/// does a read-only field, nor a focused field that is removed. A setText while the field's own `changed` is
+/// emitted is part of the user's edit: text that a handler tidies commits, as tidied, unless that is the
+/// last commit's. So is one while its `rejected` is emitted, when the field holds an edit that is not
+/// committed yet; without one, the text set there is the app's and commits nothing. An edit made without
+/// the focus (the edit commands, a selection dragged out) commits as a lost focus does, and the
+/// accessibility SetText at once.
 /// Handlers may remove the field: `submitted` then doesn't follow. A ComboBox and a NumberField have rules
 /// of their own for what they commit.
 ///
@@ -205,8 +207,8 @@ public:
     ~TextField() override;
 
     /// Cleans the text, puts the caret at the end with no selection, and clears the undo history.
-    /// Emits nothing, and a later commit compares with it, unless a `changed` of this field is being emitted
-    /// (see "Committing" above).
+    /// Emits nothing, and a later commit compares with it, unless a handler of this field's `changed` or
+    /// `rejected` sets it as part of the user's edit (see "Committing" above).
     TextField& setText(std::string text);
     const std::string& text() const { return text_; }
     /// Shown while the text is empty (default empty).
@@ -413,7 +415,7 @@ public:
     Signal<const std::string&> changed;
     /// The edit is finished: fires with the text on Enter, before `submitted`, or once the focus has left,
     /// when it differs from the last commit or setText (see "Committing" above, also for a setText inside
-    /// `changed`).
+    /// `changed` or `rejected`).
     Signal<const std::string&> committed;
     /// Fires with the text when Enter is pressed.
     Signal<const std::string&> submitted;
@@ -649,13 +651,13 @@ private:
     /// Ends the hold's drag where it is (no show); the one place holdDrag_ is cleared.
     void stopHoldDrag();
     void emitChanged();
-    /// Sets inChanged_ for the time a signal is emitted. A handler may throw, or destroy the field.
+    /// Sets inEdit_ for the time a signal is emitted. A handler may throw, or destroy the field.
     class EmitScope {
     public:
-        EmitScope(TextField& field, bool inChanged)
-            : field_(field), alive_(field.alive_), before_(std::exchange(field.inChanged_, inChanged)) {}
+        EmitScope(TextField& field, bool inEdit)
+            : field_(field), alive_(field.alive_), before_(std::exchange(field.inEdit_, inEdit)) {}
         ~EmitScope() {
-            if (!alive_.expired()) field_.inChanged_ = before_;
+            if (!alive_.expired()) field_.inEdit_ = before_;
         }
         EmitScope(const EmitScope&) = delete;
         EmitScope& operator=(const EmitScope&) = delete;
@@ -691,8 +693,8 @@ private:
 
     std::string text_;
     std::string placeholder_;
-    std::string baseline_;     ///< the text at the last `committed`, or setText outside `changed`
-    bool inChanged_ = false;   ///< `changed` is being emitted: setText is part of the edit
+    std::string baseline_;     ///< the text at the last `committed`, or setText outside the user's edit
+    bool inEdit_ = false;      ///< setText is part of the user's edit (in `changed`, and `rejected` with one)
     bool commitOwed_ = false;  ///< oweCommit()
     bool password_ = false;
     bool readOnly_ = false;

@@ -414,6 +414,7 @@ void NumberField::afterLayout() {
             if (commitOwed_) requestAfterLayout();
             throw;
         }
+        if (removalPendingFor(*this)) return;
     }
     TextField::afterLayout();  // last: a blur's commit is a session after that one
 }

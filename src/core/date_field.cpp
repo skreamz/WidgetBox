@@ -115,6 +115,7 @@ protected:
     }
     void afterLayout() override {
         TextField::afterLayout();
+        if (removalPendingFor(*this)) return;  // by a handler of `committed`
         if (DateField* f = owner(); f && f->followOwed_) f->followRegion();
         if (!blurOwed_ || (!hasFocus() && internalFocusHeld())) return;
         blurOwed_ = false;

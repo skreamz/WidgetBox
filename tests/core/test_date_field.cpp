@@ -1873,3 +1873,28 @@ TEST_CASE("DateField: a subclass may read its text field or popup to describe it
         CHECK(describe(df).value == "Due date");
     }
 }
+
+TEST_CASE("DateField: removed by its text field's committed, it emits no dateChanged") {
+    for (const bool enter : {false, true}) {
+        CAPTURE(enter);
+        DateFixture f;
+        bool gone = false;
+        int commits = 0;
+        f.df.destroyed.connect([&] { gone = true; });
+        f.df.textField().onCommit([&](const std::string&) {
+            ++commits;
+            f.df.remove();
+        });
+        f.retype("2026-03-04");
+        if (enter) {
+            f.key(wb::Key::Enter);
+        } else {
+            f.other.focus();
+            f.ctx.update(0);
+        }
+        f.ctx.update(0);
+        CHECK(gone);
+        CHECK(commits == 1);
+        CHECK(f.changed.empty());
+    }
+}

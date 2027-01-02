@@ -765,3 +765,24 @@ TEST_CASE("setText inside changed is part of a ComboBox's edit") {
         CHECK(f.log == std::vector<std::string>{"chosen:0", "commit:Default"});
     }
 }
+
+TEST_CASE("setText inside a ComboBox's rejected keeps an edit that is not committed") {
+    Fixture f;
+    f.cb.setMaxLength(2);
+    f.cb.rejected.connect([&] { f.cb.setText("UI"); });
+    f.focusField();
+    std::vector<std::string> want;
+    SUBCASE("refused after typing") {
+        f.type("a");
+        f.type("b");
+        f.type("c");
+        want = {"commit:UI"};
+    }
+    SUBCASE("refused on an untouched field") {
+        f.cb.setText("ab");
+        f.type("c");
+    }
+    REQUIRE(f.cb.text() == "UI");
+    f.key(Key::Tab);
+    CHECK(f.log == want);
+}

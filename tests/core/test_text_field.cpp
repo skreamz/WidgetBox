@@ -1643,3 +1643,133 @@ TEST_CASE("another field's setText inside changed is that field's baseline") {
     CHECK(commits == 0);
     CHECK(f.log == Log{"commit:x"});
 }
+
+TEST_CASE("setText inside rejected keeps an edit that is not committed, and is the baseline without one") {
+    CommitFixture f("a");
+    f.tf.setMaxLength(3);
+    std::string tidy = "tidy";
+    f.tf.rejected.connect([&] { f.tf.setText(tidy); });
+    f.focusField();
+    Log want;
+    SUBCASE("a trimmed paste") {
+        f.platform.clipboard = "bcd";
+        f.key(Key::V, ctrl());
+        REQUIRE(f.changes == Log{"abc"});
+        want = {"commit:tidy"};
+    }
+    SUBCASE("refused, after typing that is not committed") {
+        f.type("b");
+        f.type("c");
+        f.type("d");
+        want = {"commit:tidy"};
+    }
+    SUBCASE("tidied back to the last commit") {
+        tidy = "a";
+        f.type("b");
+        f.type("c");
+        f.type("d");
+    }
+    SUBCASE("refused on a field the user has not changed") {
+        f.tf.setText("abc");
+        f.type("d");
+    }
+    SUBCASE("refused after a commit") {
+        f.type("b");
+        f.type("c");
+        f.key(Key::Enter);
+        f.log.clear();
+        f.type("d");
+    }
+    REQUIRE(f.tf.text() == tidy);
+    f.leave();
+    CHECK(f.log == want);
+}
+
+TEST_CASE("setText inside rejected, for an edit without the focus") {
+    CommitFixture f("abc");
+    f.tf.setMaxLength(3);
+    f.tf.rejected.connect([&] { f.tf.setText("tidy"); });
+    SUBCASE("refused: nothing of the user's") {
+        f.platform.clipboard = "d";
+        f.tf.paste();
+        f.ctx.update(0);
+        CHECK(f.log.empty());
+    }
+    SUBCASE("trimmed") {
+        f.platform.clipboard = "xyzw";
+        f.tf.selectAll();
+        f.tf.paste();
+        f.ctx.update(0);
+        CHECK(f.log == Log{"commit:tidy"});
+    }
+    CHECK(f.tf.text() == "tidy");
+}
+
+TEST_CASE("setText in the feedback before rejected is the baseline") {
+    CommitFixture f("a");
+    f.tf.setMaxLength(2);
+    const wb::ScopedConnection c = f.ctx.feedback.connect([&](wb::UiFeedback kind, wb::Widget*) {
+        if (kind == wb::UiFeedback::Error) f.tf.setText("x");
+    });
+    f.focusField();
+    f.type("b");
+    f.type("c");
+    REQUIRE(f.tf.text() == "x");
+    f.leave();
+    CHECK(f.log.empty());
+}
+
+TEST_CASE("a rejected edit inside changed: setText is still part of the outer edit") {
+    CommitFixture f("a");
+    f.tf.setMaxLength(2);
+    f.platform.clipboard = "zzz";
+    bool once = false;
+    f.tf.onChange([&](const std::string&) {
+        if (std::exchange(once, true)) return;
+        f.tf.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}});  // now nothing is uncommitted
+        f.tf.paste();                                                 // full: refused
+    });
+    f.tf.rejected.connect([&] { f.tf.setText("q"); });
+    f.focusField();
+    f.type("b");
+    REQUIRE(f.tf.text() == "q");
+    f.leave();
+    CHECK(f.log == Log{"commit:ab", "submit:ab", "commit:q"});
+}
+
+TEST_CASE("a rejected handler that throws leaves setText the baseline afterwards") {
+    CommitFixture f("a");
+    f.tf.setMaxLength(2);
+    bool throws = true;
+    f.tf.rejected.connect([&] {
+        if (throws) throw std::runtime_error("rejected");
+    });
+    f.focusField();
+    f.type("b");
+    CHECK_THROWS_AS(f.tf.handleEvent(wb::TextInputEvent{"c"}), std::runtime_error);
+    throws = false;
+    f.tf.setText("x");
+    f.leave();
+    CHECK(f.log.empty());
+}
+
+TEST_CASE("a rejected handler may set the text and remove the field") {
+    for (const bool direct : {false, true}) {
+        CAPTURE(direct);
+        CommitFixture f("a");
+        f.tf.setMaxLength(2);
+        bool gone = false;
+        f.tf.destroyed.connect([&] { gone = true; });
+        f.tf.rejected.connect([&] {
+            f.tf.setText("x");
+            f.tf.remove();
+        });
+        f.focusField();
+        f.type("b");
+        if (direct) f.tf.handleEvent(wb::TextInputEvent{"c"});
+        else f.type("c");
+        f.ctx.update(0);
+        CHECK(gone);
+        CHECK(f.log.empty());
+    }
+}

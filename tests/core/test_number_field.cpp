@@ -1076,3 +1076,50 @@ TEST_CASE("setText inside a NumberField's changed keeps its entry rules") {
         CHECK(f.rec.begun == 0);
     }
 }
+
+TEST_CASE("a NumberField removed by an owed editEnded does not commit the entry a blur left") {
+    Fixture f;
+    bool removes = false;
+    SUBCASE("removed") { removes = true; }
+    SUBCASE("kept") {}
+    f.nf.onEditEnded([&](bool) {
+        if (removes) f.nf.remove();
+    });
+    f.nf.focus();
+    f.ctx.update(0);
+    f.ptr(PointerAction::Down, f.labelAt());
+    f.ptr(PointerAction::Move, f.labelAt(20));
+    REQUIRE(f.rec.begun == 1);
+    f.nf.selectAll();
+    f.type("77");
+    REQUIRE(f.nf.text() == "77");
+    f.label.setVisible(false);  // its scrub's end is owed
+    f.other.focus();            // and the entry's commit
+    REQUIRE(f.rec.ended.empty());
+    f.ctx.update(0);
+    CHECK(f.rec.begun == (removes ? 1 : 2));
+    CHECK(f.rec.ended.size() == (removes ? 1u : 2u));
+    f.ctx.update(0);
+}
+
+TEST_CASE("setText inside a NumberField's rejected keeps its entry rules") {
+    Fixture f;
+    std::vector<std::string> commits;
+    f.nf.onCommit([&](const std::string& s) { commits.push_back(s); });
+    f.nf.rejected.connect([&] { f.nf.setText("10"); });
+    f.nf.focus();
+    f.nf.selectAll();
+    SUBCASE("an entry goes on, and commits against the value set") {
+        f.type("12");
+        f.type("x");
+        CHECK(f.nf.text() == "12");
+        f.key(Key::Enter);
+        CHECK(commits == std::vector<std::string>{"12"});
+    }
+    SUBCASE("no entry") {
+        f.type("x");
+        f.key(Key::Enter);
+        CHECK(f.nf.value() == 10);
+        CHECK(commits.empty());
+    }
+}

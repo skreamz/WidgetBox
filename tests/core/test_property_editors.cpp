@@ -917,3 +917,37 @@ TEST_CASE("a drop goes through validation: a refused value is set on no object")
     CHECK(f.sets.size() == 2);
     CHECK_FALSE(r.context().refusal().has_value());
 }
+
+TEST_CASE("a text row removed by its field's committed applies nothing afterwards") {
+    for (const bool enter : {false, true})
+        for (const bool whole : {false, true}) {
+            CAPTURE(enter);
+            CAPTURE(whole);
+            Fixture f({PropertyValue(std::string("Ann"))});
+            f.show(f.desc("name", PropertyType::String));
+            auto& tf = f.editor<wb::TextField>("name");
+            auto& other = f.col.add<wb::Button>("other");
+            bool gone = false;
+            int commits = 0;
+            tf.destroyed.connect([&] { gone = true; });
+            tf.onCommit([&](const std::string&) {
+                ++commits;
+                if (whole) f.grid.remove();
+                else f.row("name").remove();
+            });
+            tf.focus();
+            tf.selectAll();
+            f.type("Bob");
+            if (enter) {
+                f.key(Key::Enter);
+            } else {
+                other.focus();
+                f.ctx.update(0);
+            }
+            f.ctx.update(0);
+            CHECK(gone);
+            CHECK(commits == 1);
+            CHECK(f.sets.empty());
+            CHECK(f.begins.empty());
+        }
+}

@@ -131,6 +131,7 @@ public:
 protected:
     void afterLayout() override {
         TextField::afterLayout();
+        if (removalPendingFor(*this)) return;  // by a handler of `committed`
         flushOwed();
     }
     void focusChanged(bool gained) override {

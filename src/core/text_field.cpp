@@ -206,7 +206,7 @@ TextField& TextField::setText(std::string text) {
     hideTouchSelection();
     internalSetTextForm(internalTextFormNow());
     text_ = detail::singleLineText(text);
-    if (!inChanged_) baseline_ = text_;
+    if (!inEdit_) baseline_ = text_;
     else if (!hasFocus()) oweCommit();  // the handler may have moved the focus before
     ++textRevision_;
     caret_ = anchor_ = text_.size();
@@ -892,6 +892,8 @@ void TextField::emitRejected() {
         guard.emplace(*c);
         c->emitFeedback(UiFeedback::Error, this);
     }
+    // The user's edit, like `changed`, while there is one to commit.
+    const EmitScope scope(*this, inEdit_ || text_ != baseline_);
     rejected.emit();
 }
 
