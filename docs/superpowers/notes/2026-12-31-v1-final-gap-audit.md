@@ -122,3 +122,9 @@ The user goes through these one by one after the gaps above:
   - Two fingers on two controls of a `ColorPicker`: when the first one lifts, or Escape is pressed, the second one's
     edit ends.
   - `minContent` with `setMaxLines(n)` takes its floor from the first n words only.
+- Left by batch 14's last review, in `PropertyGrid`, all rare and by reading only:
+  - The "text" editor owes its commit only from `edited`: without the focus, a `selectionChanged` handler that
+    refreshes the grid loses a screen reader's edit.
+  - A combo row applies the text as typed before an app's `committed` handler tidies it.
+  - While a screen reader sets the text of a focused editor, a handler that replaces the property set gets the
+    text applied to the new objects, as with Enter.

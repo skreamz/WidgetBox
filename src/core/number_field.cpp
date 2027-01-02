@@ -452,7 +452,8 @@ void NumberField::afterLayout() {
 // --- Input ------------------------------------------------------------------------------------
 
 bool NumberField::handleEvent(const Event& e) {
-    std::optional<Context::DispatchGuard> guard;  // a host may send the event itself, and the handlers may remove this field
+    // A host may send the event itself, and the handlers may remove this field.
+    std::optional<Context::DispatchGuard> guard;
     if (Context* c = context()) guard.emplace(*c);
     const auto toTextField = [&] {
         const bool wasComposing = composing();

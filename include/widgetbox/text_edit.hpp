@@ -1250,7 +1250,9 @@ protected:
 private:
     friend class TextFindBar;
     friend struct TestAccess;
+    /// @cond WB_INTERNAL
     friend struct detail::CodeKeyboard;
+    /// @endcond
     /// That pointer's press is over, or another's now: no tap, no drag of text or of a selection, no
     /// drag after a touch hold comes of it. No user code.
     void forgetPress(PointerType type, std::uint64_t id) override;
