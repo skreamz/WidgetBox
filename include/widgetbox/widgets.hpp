@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <string>
@@ -268,12 +269,14 @@ private:
 };
 
 namespace detail {
-// Shared by Checkbox and Radio: a 16x16 indicator (the part "indicator"), an 8 gap, then the text
-// drawn by the widget in style().foreground.
+// Shared by Checkbox, Radio and Switch: a box (a 16x16 indicator, the part "indicator"; a Switch's
+// track), an 8 gap, then the text drawn by the widget in style().foreground.
 class Toggle : public Widget {
 public:
     bool checked() const { return state().has(WidgetState::Checked); }
     const std::string& text() const { return text_; }
+    // See the subclasses' setWrap.
+    bool wrap() const { return wrap_; }
     // {16 + 8 + text width, max(16, text height)} plus the padding.
     Size measure(Size available) override;
     bool focusable() const override { return true; }
@@ -284,6 +287,13 @@ public:
 protected:
     explicit Toggle(std::string text) : text_(std::move(text)) {}
     void setTextImpl(std::string t);
+    void setWrapImpl(bool on);
+    // What measure() returns for a box of this size.
+    Size measureWith(Size box, Size available) const;
+    // Where a box of this size is drawn, in the coordinates of bounds(): beside the first line.
+    Rect boxRect(Size box) const;
+    // Draws the text beside a box of this size.
+    void paintTextBeside(Painter& p, Size box);
     void paintContent(Painter& p) override;
     // Named by text() (label() wins), checkable; Activate toggles as Space does.
     void describeAccessibility(AccessInfo& out) const override;
@@ -297,7 +307,16 @@ protected:
     virtual std::size_t indicatorPart() const { return 0; }
 
 private:
+    // The text's top below the content box's, its height and that of its first line.
+    struct TextPlace {
+        float top = 0, height = 0, line = 0;
+    };
+    // The place of a wrapped text of several lines; none when the text is centred down, as one line is.
+    std::optional<TextPlace> severalLines(Size box) const;
+    TextOptions wrapOptions(float width) const;
+
     std::string text_;
+    bool wrap_ = false;
 };
 }  // namespace detail
 
@@ -318,6 +337,12 @@ public:
     Checkbox& setIndeterminate(bool on);
     bool indeterminate() const { return indeterminate_; }
     Checkbox& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
+    /// On: the text breaks into lines at the width left beside the box, as Label::setWrap breaks it
+    /// (LayoutParams::minContent keeps the widest word whole), and the widget grows with them. A text
+    /// of several lines starts at the top, with the box beside its first line; one line looks as it
+    /// does without wrap. A wrapped text follows Style::lineHeight. Off, the default: the text ends in
+    /// an ellipsis where it does not fit. Relayouts when it changes.
+    Checkbox& setWrap(bool on) { setWrapImpl(on); return *this; }
     /// Connects fn to toggled.
     Checkbox& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
     /// Widget::setTooltip, returning this type for fluent chains.
@@ -362,6 +387,12 @@ public:
     /// Sets the Checked state, unchecking every checked sibling when turning on; emits nothing.
     Radio& setChecked(bool on);
     Radio& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
+    /// On: the text breaks into lines at the width left beside the box, as Label::setWrap breaks it
+    /// (LayoutParams::minContent keeps the widest word whole), and the widget grows with them. A text
+    /// of several lines starts at the top, with the box beside its first line; one line looks as it
+    /// does without wrap. A wrapped text follows Style::lineHeight. Off, the default: the text ends in
+    /// an ellipsis where it does not fit. Relayouts when it changes.
+    Radio& setWrap(bool on) { setWrapImpl(on); return *this; }
     Radio& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
     /// Widget::setTooltip, returning this type for fluent chains.
     Radio& setTooltip(std::string text) { Widget::setTooltip(std::move(text)); return *this; }
@@ -397,7 +428,7 @@ private:
 /// text (all of it reflected in a right-to-left layout, so the thumb is at the right while off), drawn in
 /// style().foreground. Clicking, Space, Enter, gamepad A or the accessibility Activate action flips it and
 /// emits toggled; setChecked emits nothing. It measures {36 + 8 + text width, max(20, text height)} plus the
-/// padding, the track centred down.
+/// padding, the track centred down (beside the first line of a wrapped text: setWrap).
 ///
 /// The thumb slides on its own clock each time Checked flips (setChecked or a user toggle), over
 /// the thumb part's transitionSeconds and transitionEase in Context::time(), from wherever it
@@ -419,6 +450,8 @@ public:
     Switch& setChecked(bool on) { flip(on); return *this; }
     /// Replaces the text (relayouts and repaints).
     Switch& setText(std::string t) { setTextImpl(std::move(t)); return *this; }
+    /// Checkbox::setWrap, with the track in the box's place.
+    Switch& setWrap(bool on) { setWrapImpl(on); return *this; }
     /// Connects fn to toggled.
     Switch& onToggle(std::function<void(bool)> fn) { toggled.connect(std::move(fn)); return *this; }
     /// Widget::setTooltip, returning this type for fluent chains.

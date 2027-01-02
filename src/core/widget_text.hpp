@@ -22,7 +22,7 @@ FontKey fontKeyOf(const Widget& w);
 
 // `o` with the letter spacing of `font` (the rest as given). Every library call that measures or
 // shapes text with a Style passes its options through here. The line height is not copied: only
-// a widget that lays out multi-line text (Label, the tooltip, Toast) sets o.lineHeight from its
+// a widget that lays out multi-line text (Label, a wrapping toggle, the tooltip, Toast) sets o.lineHeight from its
 // style (multiLineOptions); single-line text ignores Style::lineHeight.
 TextOptions styledOptions(const Style& font, TextOptions o);
 // `o` with the line height of `font`: for the widgets whose text can run to several lines.

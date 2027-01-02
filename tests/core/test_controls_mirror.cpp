@@ -742,6 +742,37 @@ TEST_CASE("controls mirror: a tick keeps its shape in its reflected box") {
     }
 }
 
+TEST_CASE("controls mirror: a wrapped toggle has its box at the right of the first line") {
+    constexpr Color kBox{7, 77, 177, 255};
+    const wb::StylePatch patch{.background = kBox, .borderWidth = 0.f, .radius = 0.f};
+    // Two lines of 24, "abcd" and "ef".
+    const auto check = [&](Fixture& f, Rect box, float textRight) {
+        f.ctx.update(1);
+        const auto painted = f.painted(kBox);
+        REQUIRE(painted);
+        CHECK(painted->x == Approx(box.x));
+        CHECK(painted->y == Approx(box.y));
+        CHECK(painted->w == Approx(box.w));
+        CHECK(painted->h == Approx(box.h));
+        const auto g = f.glyphs();
+        CHECK(g.at(3).x + g.at(3).w == Approx(textRight));
+        CHECK(g.at(6).x + g.at(6).w == Approx(textRight));
+        CHECK(g.at(6).y == Approx(g.at(0).y + 24));
+    };
+    {
+        Fixture f;
+        f.at<wb::Checkbox>({100, 20, 80, 48}, "abcd ef").setWrap(true).setStylePatch("indicator", {}, patch);
+        check(f, {164, 24, 16, 16}, 156);
+    }
+    {
+        Fixture f;
+        auto& s = f.at<wb::Switch>({100, 20, 100, 48}, "abcd ef").setWrap(true);
+        s.setStylePatch("track", {}, patch);
+        check(f, {164, 22, 36, 20}, 156);
+        CHECK(s.thumbRect() == Rect{182, 24, 16, 16});
+    }
+}
+
 TEST_CASE("controls mirror: a switch's thumb slides to the left") {
     Fixture f;
     auto& s = f.at<wb::Switch>({100, 20, 200, 30}, "abc");

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <variant>
 #include <vector>
@@ -20,6 +21,7 @@ namespace wb {
 
 namespace {
 constexpr float kIndicator = 16;  // the indicator's width and height
+constexpr Size kIndicatorSize{kIndicator, kIndicator};
 constexpr float kGap = 8;         // between the indicator and the text
 constexpr float kDot = 6;         // a checked Radio's dot diameter
 
@@ -30,6 +32,7 @@ constexpr std::array<std::string_view, 2> kCheckboxParts{"indicator", "mixed"};
 
 // A Switch: its track, and the thumb inset in it.
 constexpr float kTrackW = 36, kTrackH = 20, kThumb = 16, kThumbInset = 2;
+constexpr Size kTrackSize{kTrackW, kTrackH};
 constexpr std::array<std::string_view, 2> kSwitchParts{"track", "thumb"};
 
 // Whether a part's shadow draws.
@@ -44,10 +47,6 @@ void paintSwitchPart(Painter& p, const Widget& w, detail::PartSlot slot, Rect bo
     if (showsShadow(s)) p.shadow(box, s.radius, s.shadow->blur, s.shadow->offset, s.shadow->color);
     detail::paintSkinOrFill(p, w, slot, box, s, s.radius);
     if (s.border.a > 0 && s.borderWidth > 0) p.strokeRoundedRect(box, s.radius, s.borderWidth, s.border);
-}
-
-Rect indicatorBox(Rect content) {
-    return {content.x, content.y + (content.h - kIndicator) * 0.5f, kIndicator, kIndicator};
 }
 
 // A sibling radio that arrows may move to and that keeps the group's Tab stop: enabled and
@@ -66,18 +65,76 @@ void Toggle::setTextImpl(std::string t) {
     invalidatePaint();
 }
 
-Size Toggle::measure(Size) {
+void Toggle::setWrapImpl(bool on) {
+    if (on == wrap_) return;
+    wrap_ = on;
+    invalidateLayout();
+    invalidatePaint();
+}
+
+// As a wrapping Label's, with its style's line height.
+TextOptions Toggle::wrapOptions(float width) const {
+    TextOptions opts;
+    opts.maxWidth = std::max(0.f, width);
+    opts.wrap = true;
+    return multiLineOptions(style(), opts);
+}
+
+Size Toggle::measureWith(Size box, Size available) const {
     const Insets pad = style().padding;
-    const Size t = detail::measureText(*this, text_, {});
-    return {kIndicator + kGap + t.w + pad.left + pad.right, std::max(kIndicator, t.h) + pad.top + pad.bottom};
+    const float beside = box.w + kGap + pad.left + pad.right;
+    const Size t = detail::measureText(*this, text_, wrap_ ? wrapOptions(available.w - beside) : TextOptions{});
+    return {box.w + kGap + t.w + pad.left + pad.right, std::max(box.h, t.h) + pad.top + pad.bottom};
+}
+
+Size Toggle::measure(Size available) { return measureWith(kIndicatorSize, available); }
+
+std::optional<Toggle::TextPlace> Toggle::severalLines(Size box) const {
+    if (!wrap_) return std::nullopt;
+    const float width = bounds().inset(style().padding).w - box.w - kGap;
+    const float height = detail::measureText(*this, text_, wrapOptions(width)).h;
+    // Every line of a plain text is as tall as the next.
+    const float line = detail::measureText(*this, " ", wrapOptions(std::numeric_limits<float>::infinity())).h;
+    if (!(height > line * 1.5f)) return std::nullopt;
+    return TextPlace{.top = std::max(0.f, (box.h - height) * 0.5f), .height = height, .line = line};
+}
+
+Rect Toggle::boxRect(Size box) const {
+    const Rect content = bounds().inset(style().padding);
+    float top = (content.h - box.h) * 0.5f;
+    if (const auto t = severalLines(box)) top = std::max(0.f, t->top + (t->line - box.h) * 0.5f);
+    return mirrorIf(rtl(*this), bounds(), {content.x, content.y + top, box.w, box.h});
+}
+
+void Toggle::paintTextBeside(Painter& p, Size box) {
+    const Rect content = bounds().inset(style().padding);
+    const float x = content.x + box.w + kGap;
+    const float width = std::max(0.f, content.x + content.w - x);
+    const Rect room = mirrorIf(rtl(*this), bounds(), {x, content.y, width, content.h});
+    TextOptions opts;
+    if (wrap_) {
+        opts = wrapOptions(width);
+    } else {
+        opts.maxWidth = width;
+        opts.elide = true;
+    }
+    const auto lines = severalLines(box);
+    if (!lines) {
+        paintText(p, *this, text_, room, style().foreground, opts);
+        return;
+    }
+    // paintText centres the text in the rect it gets, so that is as tall as the text, and the room cuts it.
+    const Rect lineBox{room.x, room.y + lines->top, room.w, lines->height};
+    const bool cut = lines->top + lines->height > content.h + 1e-3f;
+    if (cut) p.pushClip(room);
+    paintText(p, *this, text_, lineBox, style().foreground, opts, Align::Start, room);
+    if (cut) p.popClip();
 }
 
 void Toggle::paintContent(Painter& p) {
-    const Rect content = bounds().inset(style().padding);
-    const bool mirror = rtl(*this);
     const std::size_t index = indicatorPart();
     const Style& part = partStyle(index);
-    const Rect box = mirrorIf(mirror, bounds(), indicatorBox(content));  // the mark in it keeps its shape
+    const Rect box = boxRect(kIndicatorSize);  // mirrored, and the mark in it keeps its shape
     {
         // The box, then its mark (the tick, dash or dot) over the whole indicator box.
         const auto slot = static_cast<PartSlot>(index + 1);
@@ -92,12 +149,7 @@ void Toggle::paintContent(Painter& p) {
                               .to = always || checked()};
         paintMark(p, *this, slot, box, part, shown, [&] { paintIndicator(p, box, part); });
     }
-    const float x = content.x + kIndicator + kGap;
-    TextOptions opts;
-    opts.maxWidth = std::max(0.f, content.x + content.w - x);
-    opts.elide = true;
-    paintText(p, *this, text_, mirrorIf(mirror, bounds(), {x, content.y, opts.maxWidth, content.h}),
-              style().foreground, opts);
+    paintTextBeside(p, kIndicatorSize);
 }
 
 }  // namespace detail
@@ -239,17 +291,9 @@ Switch::Switch(std::string text) : Toggle(std::move(text)) {}
 
 std::span<const std::string_view> Switch::styleParts() const { return kSwitchParts; }
 
-Size Switch::measure(Size) {
-    const Insets pad = style().padding;
-    const Size t = detail::measureText(*this, text(), {});
-    return {kTrackW + kGap + t.w + pad.left + pad.right, std::max(kTrackH, t.h) + pad.top + pad.bottom};
-}
+Size Switch::measure(Size available) { return measureWith(kTrackSize, available); }
 
-Rect Switch::trackRect() const {
-    const Rect content = bounds().inset(style().padding);
-    return detail::mirrorIf(detail::rtl(*this), bounds(),
-                            {content.x, content.y + (content.h - kTrackH) * 0.5f, kTrackW, kTrackH});
-}
+Rect Switch::trackRect() const { return boxRect(kTrackSize); }
 
 float Switch::slideProgress() const {
     if (!sliding_) return 1.f;
@@ -329,15 +373,10 @@ void Switch::paintIndicator(Painter& p, Rect box, const Style& part) {
 }
 
 void Switch::paintContent(Painter& p) {
-    const Rect content = bounds().inset(style().padding);
     const Style& track = partStyle(0);
     paintSwitchPart(p, *this, 1, trackRect(), track);
     paintIndicator(p, thumbRect(), partStyle(1));
-    const float x = content.x + kTrackW + kGap;
-    TextOptions opts;
-    opts.maxWidth = std::max(0.f, content.x + content.w - x);
-    opts.elide = true;
-    detail::paintText(p, *this, text(), mirrored({x, content.y, opts.maxWidth, content.h}), style().foreground, opts);
+    paintTextBeside(p, kTrackSize);
 }
 
 void Checkbox::describeAccessibility(AccessInfo& out) const {

@@ -634,3 +634,37 @@ TEST_CASE("extreme letter spacing is clamped, measures finite and never wraps on
     ctx.update(0);
     CHECK(l.style().letterSpacing == -wb::kMaxLetterSpacing);
 }
+
+TEST_CASE_TEMPLATE("a wrapped toggle breaks its text where a wrapped Label does", T, wb::Checkbox, wb::Radio,
+                   wb::Switch) {
+    constexpr float kInf = std::numeric_limits<float>::infinity();
+    const std::string text = "Send a report when the app stops, with the last 20 lines of its log.";
+    Fonts f;
+    auto& win = f.ctx.createWindow({.size{600, 400}});
+    auto& col = win.root().add<wb::Column>();
+    auto& label = col.add<wb::Label>(text);
+    label.setWrap(true);
+    auto& toggle = col.template add<T>(text);
+    toggle.setWrap(true);
+    for (wb::Widget* w : {static_cast<wb::Widget*>(&label), static_cast<wb::Widget*>(&toggle)})
+        w->setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = kSize});
+    f.ctx.update(0);
+    const float before = toggle.measure({kInf, kInf}).w - label.measure({kInf, kInf}).w;
+    CHECK(before == doctest::Approx(toggle.typeName() == "Switch" ? 44 : 24));
+    for (const float width : {0.f, 90.f, 133.5f, 250.f, 400.f}) {
+        CAPTURE(width);
+        const wb::Size want = label.measure({width, kInf}), got = toggle.measure({before + width, kInf});
+        CHECK(got.w == doctest::Approx(before + want.w));
+        CHECK(got.h == doctest::Approx(want.h));
+        CHECK(got.h > 1.5f * f.line());
+        // At its own width it has the same lines (with no room, short words had lines of their own).
+        if (width > 0) CHECK(toggle.measure({got.w, kInf}).h == doctest::Approx(got.h));
+    }
+    // The style's line height counts while it wraps, and only then.
+    const float one = toggle.measure({kInf, kInf}).h, lines = toggle.measure({before + 250, kInf}).h;
+    toggle.setStylePatch(wb::StylePatch{.padding = wb::Insets{}, .fontSize = kSize, .lineHeight = 2.f});
+    f.ctx.update(1);
+    CHECK(toggle.measure({before + 250, kInf}).h == doctest::Approx(2 * lines));
+    toggle.setWrap(false);
+    CHECK(toggle.measure({before + 250, kInf}).h == doctest::Approx(one));
+}
