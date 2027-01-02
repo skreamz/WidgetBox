@@ -956,6 +956,13 @@ TEST_CASE("a NumberField's description starts with its suffix") {
     CHECK(f.bridge.count(K::NodeChanged, idOf(n)) == 1);
     REQUIRE(f.tree().node(idOf(n)) != nullptr);
     CHECK(f.tree().node(idOf(n))->info.description == "px");
+    n.setSuffix("kg");
+    f.frame();
+    CHECK(f.tree().node(idOf(n))->info.description == "kg");
+    n.setSuffix("");
+    f.frame();
+    CHECK(f.tree().node(idOf(n))->info.description.empty());
+    n.setSuffix("px");
     CHECK(describe(n).name == "Width");
     CHECK(describe(n).value == "2");  // the text that is edited
     n.setTooltip("Of the frame");

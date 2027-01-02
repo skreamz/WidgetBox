@@ -50,7 +50,8 @@ struct NumberText;  // the text as an entry or a value (src/core/number_text.hpp
 /// and "suffix" (built-in: textMuted, 6 between each and the text box), in room the text box leaves
 /// for them (TextField::reservedInsets). They show while mixed and while typing too, and are no part
 /// of text(): they can't be selected, copied or typed over. A press on them acts as anywhere on the
-/// field. While mixed (setMixed(true): several objects with different values, for multi-object
+/// field, but a touch hold on them selects nothing. A field too narrow for them cuts them at its
+/// bounds. While mixed (setMixed(true): several objects with different values, for multi-object
 /// editing) the text is empty and the placeholder is an em dash (U+2014); setValue clears mixed.
 /// With a finite minimum and maximum (as set: an integer field's +-2^53 does not count), the part
 /// "fill" (built-in: the theme's primary at alpha 0x33) fills the value's fraction of the text box
@@ -328,7 +329,7 @@ private:
     void describeWith(std::string& out, const std::string& theirs) const;
     /// The room the prefix or suffix takes with its part's padding (0 when empty).
     float affixWidth(std::size_t part, const std::string& text) const;
-    /// Draws the prefix or suffix in that room.
+    /// Draws the prefix or suffix in that room, cut at bounds() where the field is too narrow.
     void paintAffix(Painter& p, std::size_t part, const std::string& text) const;
     /// Takes the region's separator for shown_; an entry keeps the one it was typed with.
     void takePoint(bool entry);

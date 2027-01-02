@@ -596,7 +596,13 @@ void NumberField::paintAffix(Painter& p, std::size_t part, const std::string& te
     const float w = room - ps.padding.left - ps.padding.right;
     const float from = part == kSuffixPart ? inner.x + inner.w - room : inner.x;
     const Rect box = detail::mirrorIf(detail::rtl(*this), bounds(), {from + ps.padding.left, inner.y, w, inner.h});
-    if (detail::drawsText(ps, ps.foreground) && w > 0) detail::paintText(p, *this, ps, text, box, ps.foreground, {});
+    if (!detail::drawsText(ps, ps.foreground) || w <= 0) return;
+    // A field too narrow for it cuts it at its bounds. The tolerance is for rounding in an exact fit.
+    const Rect b = bounds();
+    const bool cut = box.x < b.x - 0.01f || box.x + box.w > b.x + b.w + 0.01f;
+    if (cut) p.pushClip(b);
+    detail::paintText(p, *this, ps, text, box, ps.foreground, {});
+    if (cut) p.popClip();
 }
 
 void NumberField::paintContent(Painter& p) {
@@ -733,7 +739,7 @@ void NumberField::describeAccessibility(AccessInfo& out) const {
     // TextField's placeholder is the em dash while mixed: the name is this field's own.
     out.name = label();
     if (out.name.empty()) out.name = placeholder_;
-    describeWith(out.description, std::string(out.description));  // the tooltip
+    describeWith(out.description, tooltip());  // what Widget put there: no copy of it
     out.range = AccessRange{minimum(), maximum(), value_, step_};
     out.states.mixed = mixed_;
     if (enabled() && !readOnly()) {

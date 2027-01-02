@@ -1067,6 +1067,51 @@ TEST_CASE("text field mirror: a number field's suffix") {
     }
 }
 
+TEST_CASE("text field mirror: a number field too narrow for its prefix or suffix cuts it at its bounds") {
+    constexpr wb::Color kAffixInk{7, 143, 88, 255};
+    for (const LayoutDirection d : kBoth) {
+        for (const bool atEnd : {false, true}) {
+            CAPTURE(static_cast<int>(d));
+            CAPTURE(atEnd);
+            Rig f(d);
+            auto& nf = f.put<wb::NumberField>(30, 5.0);
+            if (atEnd) nf.setSuffix("abcdef");
+            else nf.setPrefix("abcdef");
+            nf.setStylePatch(wb::StylePatch{.padding = wb::Insets{8, 6, 8, 6}});
+            nf.setStylePatch(atEnd ? "suffix" : "prefix", {}, wb::StylePatch{.foreground = kAffixInk, .fontSize = 10.f});
+            f.ctx.update(0);
+            // The clips of the commands that draw it.
+            const auto clips = [&] {
+                std::vector<Rect> out;
+                const wb::DrawList& dl = f.ctx.paintWindow(f.win);
+                for (const auto& cmd : dl.commands)
+                    for (std::uint32_t i = 0; i < cmd.indexCount; ++i)
+                        if (dl.vertices[dl.indices[cmd.indexOffset + i]].color == kAffixInk.packABGR()) {
+                            out.push_back(cmd.clip);
+                            break;
+                        }
+                return out;
+            };
+            const Rect b = nf.bounds();
+            REQUIRE(b.w == 30);
+            const auto narrow = clips();
+            REQUIRE_FALSE(narrow.empty());
+            for (const Rect& c : narrow) {
+                CHECK(c.x >= b.x);
+                CHECK(c.x + c.w <= b.x + b.w);
+                CHECK(c.w > 0);
+            }
+            // In a field just wide enough nothing is clipped: 8, the six letters, 6, 8.
+            nf.layout().preferred.w = 8 + 6 * kCell + 6 + 8;
+            f.ctx.update(0);
+            const auto wide = clips();
+            REQUIRE(wide.size() == 1);
+            CHECK(wide[0].x == 0);
+            CHECK(wide[0].w == 500);
+        }
+    }
+}
+
 TEST_CASE("text field mirror: dragging a number's label to the right raises it") {
     for (const LayoutDirection d : kBoth) {
         CAPTURE(static_cast<int>(d));
