@@ -81,7 +81,9 @@ enum class ReturnAction : std::uint8_t {
 ///
 /// Committing: `committed` reports a finished edit, once. Enter emits it, before `submitted`, and so does a
 /// lost focus (from afterLayout() in the same update: focus changes run no user code), when the text
-/// differs from what it was at the last `committed` or setText. So an edit taken back commits nothing, nor
+/// differs from what it was at the last `committed` or setText. A setText while the field's own `changed` is
+/// emitted is part of the user's edit, though: text that a handler tidies commits, as tidied, unless that
+/// is the last commit's. So an edit taken back commits nothing, nor
 /// does a read-only field, nor a focused field that is removed. An edit made without the focus (the edit
 /// commands, a selection dragged out) commits as a lost focus does, and the accessibility SetText at once.
 /// Handlers may remove the field: `submitted` then doesn't follow. A ComboBox and a NumberField have rules
@@ -203,7 +205,8 @@ public:
     ~TextField() override;
 
     /// Cleans the text, puts the caret at the end with no selection, and clears the undo history.
-    /// Emits nothing, and a later commit compares with it (see "Committing" above).
+    /// Emits nothing, and a later commit compares with it, unless a `changed` of this field is being emitted
+    /// (see "Committing" above).
     TextField& setText(std::string text);
     const std::string& text() const { return text_; }
     /// Shown while the text is empty (default empty).
@@ -409,7 +412,8 @@ public:
     /// never from setText.
     Signal<const std::string&> changed;
     /// The edit is finished: fires with the text on Enter, before `submitted`, or once the focus has left,
-    /// when it differs from the last commit or setText (see "Committing" above).
+    /// when it differs from the last commit or setText (see "Committing" above, also for a setText inside
+    /// `changed`).
     Signal<const std::string&> committed;
     /// Fires with the text when Enter is pressed.
     Signal<const std::string&> submitted;
@@ -645,6 +649,22 @@ private:
     /// Ends the hold's drag where it is (no show); the one place holdDrag_ is cleared.
     void stopHoldDrag();
     void emitChanged();
+    /// Sets inChanged_ for the time a signal is emitted. A handler may throw, or destroy the field.
+    class EmitScope {
+    public:
+        EmitScope(TextField& field, bool inChanged)
+            : field_(field), alive_(field.alive_), before_(std::exchange(field.inChanged_, inChanged)) {}
+        ~EmitScope() {
+            if (!alive_.expired()) field_.inChanged_ = before_;
+        }
+        EmitScope(const EmitScope&) = delete;
+        EmitScope& operator=(const EmitScope&) = delete;
+
+    private:
+        TextField& field_;
+        std::weak_ptr<int> alive_;
+        bool before_;
+    };
     /// Makes the text the baseline, then emits `committed`. The field may be gone after it.
     void emitCommitted();
     /// afterLayout() commits the text, unless the field has the focus by then.
@@ -671,7 +691,8 @@ private:
 
     std::string text_;
     std::string placeholder_;
-    std::string baseline_;     ///< the text at the last setText or `committed`
+    std::string baseline_;     ///< the text at the last `committed`, or setText outside `changed`
+    bool inChanged_ = false;   ///< `changed` is being emitted: setText is part of the edit
     bool commitOwed_ = false;  ///< oweCommit()
     bool password_ = false;
     bool readOnly_ = false;

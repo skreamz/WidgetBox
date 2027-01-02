@@ -267,6 +267,7 @@ void ComboBox::chooseRow(std::size_t row) {
         // A handler may have changed the items or the shown rows.
         if (row >= shown_.size() || shown_[row] != index || index >= items_.size() || readOnly()) return;
     }
+    const EmitScope scope(*this, false);  // a commit of its own, also when a changed handler causes it
     TextField::setText(items_[index]);
     // Read before itemChosen's handlers run: they may set another text.
     const std::string chosen = text();

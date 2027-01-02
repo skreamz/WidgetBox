@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -722,4 +723,45 @@ TEST_CASE("text a handler of Enter sets does not open a ComboBox's list") {
     f.key(Key::Enter);
     CHECK(f.cb.text().empty());
     CHECK_FALSE(f.cb.isOpen());
+}
+
+TEST_CASE("setText inside changed is part of a ComboBox's edit") {
+    Fixture f;
+    SUBCASE("setText") {
+        f.cb.onChange([&](const std::string& s) { f.cb.setText(s + "!"); });
+        f.focusField();
+        f.type("x");
+        f.key(Key::Enter);
+        f.key(Key::Tab);
+        CHECK(f.log == std::vector<std::string>{"commit:x!"});
+    }
+    SUBCASE("setCurrentIndex") {
+        f.cb.onChange([&](const std::string&) { f.cb.setCurrentIndex(3); });
+        f.focusField();
+        f.type("u");
+        f.key(Key::Tab);
+        CHECK(f.log == std::vector<std::string>{"commit:UI"});
+    }
+    SUBCASE("refused custom text goes back to the last commit") {
+        f.cb.setText("Water");
+        f.cb.setCustomTextAllowed(false);
+        f.cb.onChange([&](const std::string& s) { f.cb.setText(s + "!"); });
+        f.focusField();
+        f.type("x");
+        f.key(Key::Tab);
+        CHECK(f.cb.text() == "Water");
+        CHECK(f.log.empty());
+    }
+    SUBCASE("an item chosen by the handler is committed once") {
+        bool once = false;
+        f.cb.onChange([&](const std::string&) {
+            if (std::exchange(once, true)) return;
+            f.cb.open();
+            f.cb.handleEvent(wb::KeyEvent{Key::Enter, true, false, {}});
+        });
+        f.focusField();
+        f.type("x");
+        f.key(Key::Tab);
+        CHECK(f.log == std::vector<std::string>{"chosen:0", "commit:Default"});
+    }
 }

@@ -1045,3 +1045,34 @@ TEST_CASE("a NumberField emits committed after its session, for a typed entry th
         CHECK(log == std::vector<std::string>{"begun", "value", "ended", "commit:4"});
     }
 }
+
+TEST_CASE("setText inside a NumberField's changed keeps its entry rules") {
+    Fixture f;
+    std::vector<std::string> commits;
+    f.nf.onCommit([&](const std::string& s) { commits.push_back(s); });
+    const auto enter = [&](const char* s) {
+        f.nf.focus();
+        f.nf.selectAll();
+        f.type(s);
+        f.key(Key::Enter);
+    };
+    SUBCASE("another value: the entry stays, and commits against it") {
+        f.nf.onChange([&](const std::string&) { f.nf.setText("10"); });
+        enter("12");
+        CHECK(f.nf.value() == 12);
+        CHECK(commits == std::vector<std::string>{"12"});
+    }
+    SUBCASE("through a TextField: a typed entry") {
+        f.nf.onChange([&](const std::string&) { static_cast<wb::TextField&>(f.nf).setText("10"); });
+        enter("12");
+        CHECK(f.nf.value() == 10);
+        CHECK(commits == std::vector<std::string>{"10"});
+    }
+    SUBCASE("the entry's own value: setText has set it, so nothing is left to commit") {
+        f.nf.onChange([&](const std::string& s) { f.nf.setText(s); });
+        enter("12");
+        CHECK(f.nf.value() == 12);
+        CHECK(commits.empty());
+        CHECK(f.rec.begun == 0);
+    }
+}

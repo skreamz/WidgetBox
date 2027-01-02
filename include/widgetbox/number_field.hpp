@@ -111,7 +111,8 @@ struct NumberText;  // the text as an entry or a value (src/core/number_text.hpp
 ///   it. The wheel is not used (it scrolls the inspector).
 /// - setValue while an entry differs from the formatted value updates value() and keeps the
 ///   entry text; the commit compares against the new value. setText evaluates its text and, on
-///   success, applies it as setValue; otherwise it is ignored.
+///   success, applies it as setValue; otherwise it is ignored. That holds inside `changed` too: an
+///   entry whose own value a handler sets there has nothing left to commit.
 ///
 /// Input rules: typing is limited to the characters the expression reader takes (digits, '.',
 /// ',', the region's decimal separator, + - * /, parentheses, spaces, and e or E for an

@@ -72,7 +72,8 @@ enum class ComboFilter { ShowAll, Prefix, Contains };
 /// no user code). A focused ComboBox removed from its window (not destroyed) does not commit:
 /// there is no window, and so no afterLayout(), to commit from; the typed text stays in the
 /// field. Text set from code (setText, setCurrentIndex) emits nothing and is the new
-/// baseline. With setCustomTextAllowed(false), committing text that is not an item (exact,
+/// baseline, except inside the field's own `changed`, where it is part of the edit.
+/// With setCustomTextAllowed(false), committing text that is not an item (exact,
 /// case-sensitive) reverts the text to the last commit and emits nothing.
 ///
 /// Lifetime (Dropdown's): the list's popup belongs to the overlay, created on the first open.
@@ -102,7 +103,7 @@ public:
     /// The index of the first item equal to the text (exact, case-sensitive), else nullopt.
     std::optional<std::size_t> currentIndex() const;
     /// Sets the text to that item's (nullopt, or an index outside items(), clears it). Emits
-    /// nothing; the text is the new commit baseline.
+    /// nothing; the text is the new commit baseline, as setText's is.
     ComboBox& setCurrentIndex(std::optional<std::size_t> index);
 
     /// Opens the list unfiltered, highlighting currentIndex()'s row, else row 0. A no-op without a
@@ -117,7 +118,8 @@ public:
     std::optional<std::size_t> highlighted() const;
 
     /// TextField::setText, returning this type: emits nothing, and the text is the new commit
-    /// baseline. An open list showing typed matches is filtered again. It hides TextField::setText,
+    /// baseline, unless the field's own `changed` is being emitted (it is then part of the edit, and
+    /// commits with it). An open list showing typed matches is filtered again. It hides TextField::setText,
     /// which is not virtual: call it through a ComboBox (a call through a TextField& does not
     /// filter the list again).
     ComboBox& setText(std::string text);

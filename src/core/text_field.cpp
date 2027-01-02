@@ -206,7 +206,8 @@ TextField& TextField::setText(std::string text) {
     hideTouchSelection();
     internalSetTextForm(internalTextFormNow());
     text_ = detail::singleLineText(text);
-    baseline_ = text_;
+    if (!inChanged_) baseline_ = text_;
+    else if (!hasFocus()) oweCommit();  // the handler may have moved the focus before
     ++textRevision_;
     caret_ = anchor_ = text_.size();
     caretAfter_ = true;
@@ -898,6 +899,7 @@ void TextField::emitRejected() {
 void TextField::emitChanged() {
     if (!hasFocus()) oweCommit();  // no blur will follow
     const std::string now = text_;
+    const EmitScope scope(*this, true);
     changed.emit(now);
 }
 
@@ -912,6 +914,7 @@ void TextField::emitCommitted() {
     if (Context* c = context()) guard.emplace(*c);
     baseline_ = text_;
     const std::string now = text_;
+    const EmitScope scope(*this, false);
     committed.emit(now);
 }
 
@@ -1134,7 +1137,10 @@ bool TextField::handleKey(const KeyEvent& k) {
         internalCommitText();
         if (token.expired() || removalPendingFor(*this)) return true;
         const std::string now = text_;
-        submitted.emit(now);
+        {
+            const EmitScope scope(*this, false);
+            submitted.emit(now);
+        }
         // A handler that moved focus, or hid, removed or destroyed the field, wins.
         if (token.expired() || returnAction_ == ReturnAction::Submit || !hasFocus() || removalPendingFor(*this))
             return true;
