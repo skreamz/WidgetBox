@@ -373,6 +373,9 @@ bool ComboBox::onArrow(Vec2 windowPoint) const {
 }
 
 bool ComboBox::handleEvent(const Event& e) {
+    // A host may send the event itself, and the handlers may remove this ComboBox.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
     if (auto* p = std::get_if<PointerEvent>(&e)) {
         const bool touch = p->type == PointerType::Touch;
         // The cursor is an arrow over the arrow part (mouse and pen hover).

@@ -97,6 +97,9 @@ public:
     void setDateFilter(std::function<bool(char32_t)> f) { setBaseInputFilter(std::move(f)); }
 
     bool handleEvent(const Event& e) override {
+        // A host may send the event itself, and the handlers may remove the DateField.
+        std::optional<Context::DispatchGuard> guard;
+        if (Context* c = context()) guard.emplace(*c);
         if (auto* k = std::get_if<KeyEvent>(&e); k && k->down && !k->repeat && hasFocus() && !composing()) {
             const bool plain = !k->mods.alt && !k->mods.ctrl && !k->mods.super && !k->mods.shift;
             const bool alt = k->mods.alt && !k->mods.ctrl && !k->mods.super && !k->mods.shift;

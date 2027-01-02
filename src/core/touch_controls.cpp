@@ -177,9 +177,8 @@ struct VirtualStick::Impl final : detail::TouchHeld {
         ctx->queueEvent(window, GamepadAxisEvent{left ? GamepadAxis::LeftY : GamepadAxis::RightY, v.y, kVirtualGamepadId});
     }
 
+    // The caller holds a dispatch scope: a handler's removal waits for it.
     void press(const PointerEvent& e) {
-        std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for the end
-        if (Context* c = self.context()) guard.emplace(*c);
         if (owed) {  // a release still owed comes first
             finish();
             // Its handler may have hidden, disabled or removed the stick: the new press is gone too,
@@ -306,6 +305,9 @@ Size VirtualStick::measure(Size /*available*/) { return {impl_->radius * 2, impl
 bool VirtualStick::handleEvent(const Event& e) {
     const auto* pe = std::get_if<PointerEvent>(&e);
     if (!pe) return false;
+    // A host may send the event itself, and the handlers may remove this control.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
     Impl& s = *impl_;
     switch (pe->action) {
     case PointerAction::Down:
@@ -388,9 +390,8 @@ struct TouchButton::Impl final : detail::TouchHeld {
 
     bool owns(const PointerEvent& e) const { return down && e.type == type && e.pointerId == id; }
 
+    // The caller holds a dispatch scope: a handler's removal waits for it.
     void press(const PointerEvent& e) {
-        std::optional<Context::DispatchGuard> guard;  // a handler's removal waits for the end
-        if (Context* c = self.context()) guard.emplace(*c);
         if (owed) {  // a release still owed comes first
             finish();
             // As VirtualStick's. A screen reader's tap captures nothing, and is let go at once.
@@ -614,6 +615,9 @@ Size TouchButton::measure(Size /*available*/) {
 bool TouchButton::handleEvent(const Event& e) {
     const auto* pe = std::get_if<PointerEvent>(&e);
     if (!pe) return false;
+    // A host may send the event itself, and the handlers may remove this control.
+    std::optional<Context::DispatchGuard> guard;
+    if (Context* c = context()) guard.emplace(*c);
     Impl& b = *impl_;
     switch (pe->action) {
     case PointerAction::Down:

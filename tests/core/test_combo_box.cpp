@@ -617,6 +617,22 @@ TEST_CASE("a committed handler may remove the ComboBox") {
     f.key(Key::Escape);
 }
 
+TEST_CASE("a changed handler may remove the ComboBox during typing that a host sends itself") {
+    Fixture f;
+    f.focusField();
+    bool gone = false;
+    f.cb.destroyed.connect([&gone] { gone = true; });
+    f.cb.changed.connect([&f](const std::string&) { f.cb.remove(); });
+    SUBCASE("a text") { f.cb.handleEvent(wb::TextInputEvent{"e"}); }
+    SUBCASE("a key") {
+        f.cb.setText("ab");
+        f.cb.selectAll();
+        f.cb.handleEvent(wb::KeyEvent{Key::Backspace, true, false, {}});
+    }
+    CHECK(gone);
+    CHECK(popups(f.win).empty());
+}
+
 TEST_CASE("an itemChosen handler may replace the items and re-open the list") {
     Fixture f;
     f.cb.onItemChosen([&](std::size_t) {
